@@ -10,9 +10,11 @@ import {
   RotateCcw,
   SkipForward,
   Sparkles,
+  Trophy,
   XCircle,
 } from 'lucide-react';
 import { iso2ToFlag, normalizeGeoText, type CountryMeta } from '../data/countries';
+import type { QuizRecord } from '../game/records';
 import type {
   CapitalsSubMode,
   FeedbackMessage,
@@ -31,6 +33,7 @@ interface QuizHudProps {
   totalQuestions: number;
   score: number;
   streak: number;
+  personalBest?: QuizRecord | null;
   attemptsUsed: number;
   maxAttempts: number;
   hintLevel: number;
@@ -57,6 +60,7 @@ export function QuizHud({
   totalQuestions,
   score,
   streak,
+  personalBest,
   attemptsUsed,
   maxAttempts,
   hintLevel,
@@ -242,6 +246,14 @@ export function QuizHud({
                 {questionIndex + 1}/{totalQuestions}
               </span>
               <span className="stat-pill emerald">{score} pts</span>
+              {personalBest && (
+                <span
+                  className="stat-pill pb-pill"
+                  title={`Personal Best: ${personalBest.bestAccuracy}% accuracy · ${personalBest.bestScore} pts`}
+                >
+                  <Trophy size={11} /> PB {personalBest.bestScore}
+                </span>
+              )}
               {streak >= 2 && (
                 <span className="stat-pill streak">
                   <Flame size={12} /> {streak}

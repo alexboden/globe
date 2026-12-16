@@ -1,14 +1,19 @@
-import { BookmarkPlus, Flame, MapPin, RotateCcw, Target, Trophy } from 'lucide-react';
+import { BookmarkPlus, Flame, MapPin, RotateCcw, Sparkles, Target, Trophy } from 'lucide-react';
 import { iso2ToFlag, type CountryMeta } from '../data/countries';
+import type { QuizRecord } from '../game/records';
 import { formatTime } from '../game/types';
 
 interface SummaryModalProps {
   title: string;
   subtitle: string;
+  score: number;
   correctCount: number;
+  firstTryCount: number;
   totalCount: number;
   bestStreak: number;
   elapsedSeconds: number;
+  personalBest?: QuizRecord | null;
+  recordBadges?: string[];
   allRoundCountries: CountryMeta[];
   missedCountries: CountryMeta[];
   onFlyToCountry: (countryId: string) => void;
@@ -20,10 +25,14 @@ interface SummaryModalProps {
 export function SummaryModal({
   title,
   subtitle,
+  score,
   correctCount,
+  firstTryCount,
   totalCount,
   bestStreak,
   elapsedSeconds,
+  personalBest,
+  recordBadges,
   allRoundCountries,
   missedCountries,
   onFlyToCountry,
@@ -45,6 +54,13 @@ export function SummaryModal({
         </div>
       </div>
 
+      {recordBadges && recordBadges.length > 0 && (
+        <div className="record-banner">
+          <Sparkles size={14} />
+          <span>{recordBadges.join(' · ')}</span>
+        </div>
+      )}
+
       <div className="summary-metrics">
         <div className="metric-box">
           <span className="metric-value" style={{ color: 'var(--accent-emerald)' }}>
@@ -56,21 +72,30 @@ export function SummaryModal({
           <span className="metric-value">
             {correctCount}/{totalCount}
           </span>
-          <span className="metric-label">Solved</span>
+          <span className="metric-label">
+            {firstTryCount < correctCount ? `${firstTryCount} 1st-try` : 'Solved'}
+          </span>
         </div>
         <div className="metric-box">
           <span className="metric-value" style={{ color: 'var(--accent-gold)' }}>
-            {bestStreak > 0 ? bestStreak : formatTime(elapsedSeconds)}
+            {score}
           </span>
-          <span className="metric-label">{bestStreak > 0 ? 'Best Streak' : 'Time'}</span>
+          <span className="metric-label">Score</span>
         </div>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--text-secondary)', flexWrap: 'wrap', gap: 6 }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <Flame size={14} color="var(--accent-gold)" /> Time elapsed: {formatTime(elapsedSeconds)}
+          <Flame size={14} color="var(--accent-gold)" /> {formatTime(elapsedSeconds)}
+          {bestStreak > 0 && ` · Streak ${bestStreak}`}
         </span>
-        <span>Click missed items to inspect</span>
+        {personalBest ? (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#fde3b4' }}>
+            <Trophy size={12} /> Best: {personalBest.bestAccuracy}% · {personalBest.bestScore} pts
+          </span>
+        ) : (
+          <span>Click missed items to inspect</span>
+        )}
       </div>
 
       {missedCountries.length > 0 ? (

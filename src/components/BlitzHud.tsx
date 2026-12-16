@@ -7,10 +7,12 @@ import {
   ListChecks,
   Navigation,
   RotateCcw,
+  Trophy,
   X,
   XCircle,
 } from 'lucide-react';
 import { CONTINENTS, iso2ToFlag, type CountryMeta } from '../data/countries';
+import type { BlitzRecord } from '../game/records';
 import { formatTime, type BlitzDuration, type FeedbackMessage } from '../game/types';
 
 interface BlitzHudProps {
@@ -22,6 +24,8 @@ interface BlitzHudProps {
   finished: boolean;
   autoPan: boolean;
   onToggleAutoPan: () => void;
+  personalBest?: BlitzRecord | null;
+  recordBadges?: string[];
   feedback: FeedbackMessage | null;
   onInputChange: (value: string) => boolean;
   onSubmitInput: (value: string) => boolean;
@@ -47,6 +51,8 @@ export function BlitzHud({
   finished,
   autoPan,
   onToggleAutoPan,
+  personalBest,
+  recordBadges,
   feedback,
   onInputChange,
   onSubmitInput,
@@ -118,8 +124,28 @@ export function BlitzHud({
               <span className="stat-pill emerald">
                 {foundIds.size} / {pool.length} ({pct}%)
               </span>
+
+              {personalBest && (
+                <span
+                  className="stat-pill pb-pill"
+                  title={`Personal Best: ${personalBest.bestFound}/${personalBest.totalCount} (${personalBest.bestPct}%)${
+                    personalBest.fastestFullSeconds !== undefined
+                      ? ` · Fastest 100%: ${formatTime(personalBest.fastestFullSeconds)}`
+                      : ''
+                  }`}
+                >
+                  <Trophy size={11} /> PB {personalBest.bestFound}/{personalBest.totalCount}
+                </span>
+              )}
             </div>
           </div>
+
+          {finished && recordBadges && recordBadges.length > 0 && (
+            <div className="record-banner">
+              <Trophy size={14} />
+              <span>New Personal Record: {recordBadges.join(' · ')}</span>
+            </div>
+          )}
 
           <div className="prompt-main-row" style={{ gap: 10 }}>
             <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>

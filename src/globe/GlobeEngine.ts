@@ -26,6 +26,8 @@ export type CountryState =
   | 'dimmed'
   | 'target'
   | 'correct'
+  | 'correct2'
+  | 'correct3'
   | 'missed'
   | 'wrong'
   | 'selected';
@@ -46,6 +48,8 @@ export interface GlobeThemePalette {
   hover: number;
   target: number;
   correct: number;
+  correct2: number;
+  correct3: number;
   missed: number;
   wrong: number;
   selected: number;
@@ -76,7 +80,9 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     hover: 0xf7e7be,
     target: 0xf5a623,
     correct: 0x1ca36e,
-    missed: 0xdc5353,
+    correct2: 0xe6be26,
+    correct3: 0xe87024,
+    missed: 0xdc4a4a,
     wrong: 0xe64848,
     selected: 0x3b9eff,
     borderInternal: 0x263748,
@@ -103,6 +109,8 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     hover: 0x3b5875,
     target: 0xf59e0b,
     correct: 0x10b981,
+    correct2: 0xfacc15,
+    correct3: 0xf97316,
     missed: 0xe11d48,
     wrong: 0xf43f5e,
     selected: 0x0ea5e9,
@@ -195,6 +203,17 @@ function computeAdaptiveFov(width: number, height: number): number {
   if (aspect >= 0.92) return BASE_FOV_DEG;
   const effectiveAspect = Math.max(0.52, aspect);
   return Math.min(68, 2 * Math.atan(BASE_TAN_HALF_FOV / effectiveAspect) * RAD2DEG);
+}
+
+/** Shift the globe's optical center downward on mobile/narrow viewports to stay clear of the stacked top HUD */
+function computeVerticalOffsetPx(width: number, height: number): number {
+  if (width <= 640) {
+    return Math.round(Math.min(110, Math.max(64, height * 0.11)));
+  }
+  if (width <= 960) {
+    return Math.round(Math.min(68, Math.max(36, height * 0.068)));
+  }
+  return 0;
 }
 
 function hashKey(str: string): number {
@@ -343,6 +362,7 @@ export class GlobeEngine {
       0.03,
       30,
     );
+    this.applyCameraProjection();
     this.globeGroup = new THREE.Group();
     this.scene.add(this.globeGroup);
 
@@ -746,8 +766,9 @@ export class GlobeEngine {
       const sx = this.labelProjVec.x * halfW + halfW;
       const sy = -this.labelProjVec.y * halfH + halfH;
 
-      // Cull outside viewport margins (keep clear of very top nav bar)
-      if (sx < 18 || sx > this.width - 18 || sy < 66 || sy > this.height - 20) return;
+      // Cull outside viewport margins (keep clear of top nav/prompt bar)
+      const minLabelY = this.width <= 640 ? 155 : this.width <= 960 ? 120 : 66;
+      if (sx < 18 || sx > this.width - 18 || sy < minLabelY || sy > this.height - 20) return;
 
       const limbAlpha = Math.max(0, Math.min(1, (dot - minDot) / fadeSpan));
       const zoomFade = isHighlighted
@@ -971,6 +992,8 @@ export class GlobeEngine {
     if (state === 'target') return pal.target;
     if (state === 'selected') return pal.selected;
     if (state === 'correct') return pal.correct;
+    if (state === 'correct2') return pal.correct2;
+    if (state === 'correct3') return pal.correct3;
     if (state === 'missed') return pal.missed;
     if (state === 'wrong') return pal.wrong;
 
@@ -1082,6 +1105,14 @@ export class GlobeEngine {
         entry.mesh.visible = true;
       } else if (state === 'correct') {
         entry.mat.color.setHex(pal.correct);
+        entry.mat.opacity = 0.95;
+        entry.mesh.visible = true;
+      } else if (state === 'correct2') {
+        entry.mat.color.setHex(pal.correct2);
+        entry.mat.opacity = 0.95;
+        entry.mesh.visible = true;
+      } else if (state === 'correct3') {
+        entry.mat.color.setHex(pal.correct3);
         entry.mat.opacity = 0.95;
         entry.mesh.visible = true;
       } else if (state === 'missed') {
@@ -1343,14 +1374,25 @@ export class GlobeEngine {
     this.targetLogAlt = Math.max(MIN_LOG_ALT, Math.min(MAX_LOG_ALT, this.targetLogAlt + logStep));
   };
 
+  private applyCameraProjection(): void {
+    this.camera.fov = computeAdaptiveFov(this.width, this.height);
+    this.camera.aspect = this.width / this.height;
+    const offsetY = computeVerticalOffsetPx(this.width, this.height);
+    if (offsetY > 0) {
+      // Negative view offset Y shifts the optical center downward on screen
+      this.camera.setViewOffset(this.width, this.height, 0, -offsetY, this.width, this.height);
+    } else {
+      this.camera.clearViewOffset();
+    }
+    this.camera.updateProjectionMatrix();
+  }
+
   private handleResize(): void {
     if (this.disposed) return;
     this.width = Math.max(1, this.container.clientWidth);
     this.height = Math.max(1, this.container.clientHeight);
 
-    this.camera.fov = computeAdaptiveFov(this.width, this.height);
-    this.camera.aspect = this.width / this.height;
-    this.camera.updateProjectionMatrix();
+    this.applyCameraProjection();
     this.renderer.setSize(this.width, this.height);
     this.syncLabelCanvasSize();
 

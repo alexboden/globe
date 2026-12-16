@@ -4,6 +4,7 @@ import { ExploreHud } from './components/ExploreHud';
 import { GlobeControls } from './components/GlobeControls';
 import { ListsModal, type SessionSnapshot } from './components/ListsModal';
 import { QuizHud } from './components/QuizHud';
+import { RecordsModal } from './components/RecordsModal';
 import { SummaryModal } from './components/SummaryModal';
 import { TopBar } from './components/TopBar';
 import {
@@ -27,6 +28,15 @@ import {
   saveCustomLists,
   type CustomList,
 } from './game/customLists';
+import {
+  clearPersonalRecords,
+  getBlitzRecordKey,
+  getQuizRecordKey,
+  loadPersonalRecords,
+  recordBlitzCompletion,
+  recordQuizCompletion,
+  type PersonalRecordsStore,
+} from './game/records';
 import {
   REGION_CAMERA_PRESETS,
   getCustomListId,
@@ -71,6 +81,13 @@ export default function App() {
     name: string;
     countryIds: string[];
   } | null>(null);
+  const [records, setRecords] = useState<PersonalRecordsStore>(() => loadPersonalRecords());
+  const [recordsModalOpen, setRecordsModalOpen] = useState(false);
+  const [lastQuizRecordBadges, setLastQuizRecordBadges] = useState<string[]>([]);
+  const [lastBlitzRecordBadges, setLastBlitzRecordBadges] = useState<string[]>([]);
+  const [isCustomDrillRound, setIsCustomDrillRound] = useState(false);
+  const quizRecordedRef = useRef(false);
+  const blitzRecordedRef = useRef(false);
 
   const [theme, setTheme] = useState<GlobeTheme>('oceanic');
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -211,6 +228,9 @@ export default function App() {
       setQuizStartTime(Date.now());
       setQuizElapsed(0);
       setFeedback(null);
+      setLastQuizRecordBadges([]);
+      setIsCustomDrillRound(Boolean(customPool));
+      quizRecordedRef.current = false;
 
       // Frame the globe appropriately for the first question
       if (nextQueue.length > 0) {
@@ -242,6 +262,8 @@ export default function App() {
       setBlitzElapsed(0);
       setBlitzFinished(false);
       setFeedback(null);
+      setLastBlitzRecordBadges([]);
+      blitzRecordedRef.current = false;
       const preset = getCameraForSelection(nextSel, listsOverride);
       setTimeout(() => globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750), 50);
     },
@@ -275,6 +297,76 @@ export default function App() {
   useEffect(() => {
     sfx.enabled = soundEnabled;
   }, [soundEnabled]);
+
+  // Persist Quiz Personal Record when a standard/list round completes
+  useEffect(() => {
+    if (!quizComplete || quizRecordedRef.current) return;
+    if (mode !== 'pinpoint' && mode !== 'identify' && mode !== 'capitals') return;
+    if (results.length === 0 || isCustomDrillRound) return;
+
+    quizRecordedRef.current = true;
+    const correctCount = results.filter((r) => r.correct).length;
+    const firstTryCount = results.filter((r) => r.correct && r.attempts === 1).length;
+
+    setRecords((prev) => {
+      const outcome = recordQuizCompletion(prev, {
+        mode,
+        capitalsSubMode: mode === 'capitals' ? capitalsSubMode : undefined,
+        selection: poolSelection,
+        selectionLabel,
+        roundLength,
+        score,
+        correctCount,
+        firstTryCount,
+        totalCount: results.length,
+        bestStreak,
+        elapsedSeconds: quizElapsed,
+      });
+      setLastQuizRecordBadges(outcome.badges);
+      return outcome.store;
+    });
+  }, [
+    quizComplete,
+    mode,
+    results,
+    isCustomDrillRound,
+    capitalsSubMode,
+    poolSelection,
+    selectionLabel,
+    roundLength,
+    score,
+    bestStreak,
+    quizElapsed,
+  ]);
+
+  // Persist Blitz / Name All Personal Record when a session ends
+  useEffect(() => {
+    if (!blitzFinished || blitzRecordedRef.current || mode !== 'blitz') return;
+    if (blitzFoundIds.size === 0 || pool.length === 0) return;
+
+    blitzRecordedRef.current = true;
+    setRecords((prev) => {
+      const outcome = recordBlitzCompletion(prev, {
+        selection: poolSelection,
+        selectionLabel,
+        duration: blitzDuration,
+        foundCount: blitzFoundIds.size,
+        totalCount: pool.length,
+        elapsedSeconds: blitzElapsed,
+      });
+      setLastBlitzRecordBadges(outcome.badges);
+      return outcome.store;
+    });
+  }, [
+    blitzFinished,
+    mode,
+    blitzFoundIds,
+    pool.length,
+    poolSelection,
+    selectionLabel,
+    blitzDuration,
+    blitzElapsed,
+  ]);
 
   // Handle Mode switch
   const handleModeChange = useCallback(
@@ -553,7 +645,8 @@ export default function App() {
         const nextStreak = streak + 1;
         setStreak(nextStreak);
         setBestStreak((b) => Math.max(b, nextStreak));
-        const basePts = attempts === 1 && !usedHint ? 100 : attempts === 1 ? 75 : 50;
+        const basePts =
+          attempts === 1 && !usedHint ? 100 : attempts === 1 ? 75 : attempts === 2 ? 60 : 40;
         const streakBonus = Math.min(50, (nextStreak - 1) * 10);
         setScore((s) => s + basePts + streakBonus);
         sfx.playCorrect(nextStreak);
@@ -629,10 +722,12 @@ export default function App() {
       if (feature.countryId === currentTarget.id) {
         const nextAttempts = attemptsUsed + 1;
         setAttemptsUsed(nextAttempts);
+        const tryPrefix =
+          nextAttempts === 2 ? '2nd try · ' : nextAttempts >= 3 ? `${nextAttempts}rd try · ` : '';
         showToast(
           'correct',
           `${iso2ToFlag(currentTarget.iso2)} ${currentTarget.name}!`,
-          `Capital: ${currentTarget.capital}`,
+          `${tryPrefix}Capital: ${currentTarget.capital}`,
           1800,
         );
         resolveQuestion(true, nextAttempts, hintLevel > 0, true);
@@ -695,14 +790,22 @@ export default function App() {
       if (isCorrect) {
         const nextAttempts = attemptsUsed + 1;
         setAttemptsUsed(nextAttempts);
+        const tryPrefix =
+          nextAttempts === 2
+            ? '2nd try · '
+            : nextAttempts === 3
+              ? '3rd try · '
+              : nextAttempts > 3
+                ? `${nextAttempts}th try · `
+                : '';
         showToast(
           'correct',
           mode === 'capitals'
             ? `${currentTarget.capital} — Correct!`
             : `${iso2ToFlag(currentTarget.iso2)} ${currentTarget.name}!`,
           mode === 'capitals'
-            ? `Capital of ${currentTarget.name}`
-            : `Capital: ${currentTarget.capital}`,
+            ? `${tryPrefix}Capital of ${currentTarget.name}`
+            : `${tryPrefix}Capital: ${currentTarget.capital}`,
           1800,
         );
         resolveQuestion(true, nextAttempts, hintLevel > 0, true);
@@ -860,9 +963,17 @@ export default function App() {
       return map;
     }
 
-    // Quiz modes (Pinpoint / Identify / Capitals)
+    // Quiz modes (Pinpoint / Identify / Capitals): color-grade solved countries by attempts
     for (const r of results) {
-      map.set(r.country.id, r.correct ? 'correct' : 'missed');
+      if (!r.correct) {
+        map.set(r.country.id, 'missed');
+      } else if (r.attempts <= 1) {
+        map.set(r.country.id, 'correct');
+      } else if (r.attempts === 2) {
+        map.set(r.country.id, 'correct2');
+      } else {
+        map.set(r.country.id, 'correct3');
+      }
     }
 
     if (!quizComplete && currentTarget) {
@@ -949,6 +1060,32 @@ export default function App() {
     [results],
   );
   const correctQuizCount = useMemo(() => results.filter((r) => r.correct).length, [results]);
+  const firstTryQuizCount = useMemo(
+    () => results.filter((r) => r.correct && r.attempts === 1).length,
+    [results],
+  );
+
+  const currentQuizRecord = useMemo(() => {
+    if (mode !== 'pinpoint' && mode !== 'identify' && mode !== 'capitals') return null;
+    if (isCustomDrillRound) return null;
+    const key = getQuizRecordKey(
+      mode,
+      poolSelection,
+      roundLength,
+      mode === 'capitals' ? capitalsSubMode : undefined,
+    );
+    return records.quiz[key] ?? null;
+  }, [mode, isCustomDrillRound, poolSelection, roundLength, capitalsSubMode, records.quiz]);
+
+  const currentBlitzRecord = useMemo(() => {
+    const key = getBlitzRecordKey(poolSelection, blitzDuration);
+    return records.blitz[key] ?? null;
+  }, [poolSelection, blitzDuration, records.blitz]);
+
+  const totalSavedRecordsCount = useMemo(
+    () => Object.keys(records.quiz).length + Object.keys(records.blitz).length,
+    [records.quiz, records.blitz],
+  );
 
   return (
     <main className={`app-shell theme-${theme}`}>
@@ -975,6 +1112,8 @@ export default function App() {
             setListsModalDraft(null);
             setListsModalOpen(true);
           }}
+          recordsCount={totalSavedRecordsCount}
+          onOpenRecordsModal={() => setRecordsModalOpen(true)}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'oceanic' ? 'midnight' : 'oceanic'))}
           soundEnabled={soundEnabled}
@@ -994,6 +1133,7 @@ export default function App() {
             totalQuestions={queue.length}
             score={score}
             streak={streak}
+            personalBest={currentQuizRecord}
             attemptsUsed={attemptsUsed}
             maxAttempts={MAX_PINPOINT_ATTEMPTS}
             hintLevel={hintLevel}
@@ -1025,10 +1165,14 @@ export default function App() {
                     ? 'Capitals'
                     : 'Capitals (Globe)'
             } · ${selectionLabel}`}
+            score={score}
             correctCount={correctQuizCount}
+            firstTryCount={firstTryQuizCount}
             totalCount={results.length}
             bestStreak={bestStreak}
             elapsedSeconds={quizElapsed}
+            personalBest={currentQuizRecord}
+            recordBadges={lastQuizRecordBadges}
             allRoundCountries={queue}
             missedCountries={missedQuizCountries}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
@@ -1061,6 +1205,8 @@ export default function App() {
             finished={blitzFinished}
             autoPan={blitzAutoPan}
             onToggleAutoPan={() => setBlitzAutoPan((v) => !v)}
+            personalBest={currentBlitzRecord}
+            recordBadges={lastBlitzRecordBadges}
             feedback={feedback}
             onInputChange={handleBlitzInputChange}
             onSubmitInput={handleBlitzSubmit}
@@ -1107,18 +1253,37 @@ export default function App() {
         {/* Subtle Bottom-Left Legend (visible in active quiz/blitz modes) */}
         {mode !== 'explore' && !quizComplete && (
           <div className="bottom-left-badge glass-panel">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
-              Found
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <span className="legend-dot" style={{ background: 'var(--accent-gold)' }} />
-              Active
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <span className="legend-dot" style={{ background: 'var(--accent-coral)' }} />
-              Missed
-            </span>
+            {mode === 'blitz' ? (
+              <>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
+                  Found
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span className="legend-dot" style={{ background: 'var(--accent-coral)' }} />
+                  Missed
+                </span>
+              </>
+            ) : (
+              <>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
+                  1st try
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span className="legend-dot" style={{ background: '#eab308' }} />
+                  2nd
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span className="legend-dot" style={{ background: '#f97316' }} />
+                  3rd
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span className="legend-dot" style={{ background: 'var(--accent-coral)' }} />
+                  Missed
+                </span>
+              </>
+            )}
             <span style={{ color: 'var(--text-muted)' }}>· Drag to spin, scroll to zoom</span>
           </div>
         )}
@@ -1152,6 +1317,20 @@ export default function App() {
             onSaveList={handleSaveCustomList}
             onDeleteList={handleDeleteCustomList}
             onPracticeList={handlePracticeCustomList}
+          />
+        )}
+
+        {/* Personal Records Modal */}
+        {recordsModalOpen && (
+          <RecordsModal
+            records={records}
+            onClose={() => setRecordsModalOpen(false)}
+            onClearRecords={() => {
+              setRecords(clearPersonalRecords());
+              setLastQuizRecordBadges([]);
+              setLastBlitzRecordBadges([]);
+              showToast('info', 'Personal records cleared', undefined, 2000);
+            }}
           />
         )}
       </div>

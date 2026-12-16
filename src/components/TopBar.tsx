@@ -8,6 +8,7 @@ import {
   ListChecks,
   Moon,
   Sun,
+  Trophy,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -28,6 +29,8 @@ interface TopBarProps {
   onSelectionChange: (selection: PoolSelection) => void;
   customLists: CustomList[];
   onOpenListsModal: () => void;
+  recordsCount: number;
+  onOpenRecordsModal: () => void;
   theme: GlobeTheme;
   onToggleTheme: () => void;
   soundEnabled: boolean;
@@ -54,6 +57,8 @@ export function TopBar({
   onSelectionChange,
   customLists,
   onOpenListsModal,
+  recordsCount,
+  onOpenRecordsModal,
   theme,
   onToggleTheme,
   soundEnabled,
@@ -127,6 +132,16 @@ export function TopBar({
           {customLists.length > 0 && (
             <span className="lists-count-badge">{customLists.length}</span>
           )}
+        </button>
+
+        <button
+          type="button"
+          className={`icon-btn glass-panel ${recordsCount > 0 ? 'has-records' : ''}`}
+          onClick={onOpenRecordsModal}
+          title="View personal records"
+          aria-label="View personal records"
+        >
+          <Trophy size={16} />
         </button>
 
         <button

@@ -1,0 +1,338 @@
+import type { BlitzDuration, CapitalsSubMode, GameMode, PoolSelection, RoundLength } from './types';
+
+const STORAGE_KEY = 'meridian_personal_records_v1';
+
+export type QuizMode = Extract<GameMode, 'pinpoint' | 'identify' | 'capitals'>;
+
+export interface QuizRecord {
+  key: string;
+  mode: QuizMode;
+  capitalsSubMode?: CapitalsSubMode;
+  selection: PoolSelection;
+  selectionLabel: string;
+  roundLength: RoundLength;
+  bestScore: number;
+  bestAccuracy: number;
+  bestCorrect: number;
+  totalCount: number;
+  bestFirstTryCount: number;
+  bestStreak: number;
+  fastestPerfectSeconds?: number;
+  gamesPlayed: number;
+  updatedAt: number;
+}
+
+export interface BlitzRecord {
+  key: string;
+  selection: PoolSelection;
+  selectionLabel: string;
+  duration: BlitzDuration;
+  bestFound: number;
+  totalCount: number;
+  bestPct: number;
+  fastestFullSeconds?: number;
+  gamesPlayed: number;
+  updatedAt: number;
+}
+
+export interface LifetimeStats {
+  totalRoundsCompleted: number;
+  totalCountriesSolved: number;
+  bestAllTimeStreak: number;
+  perfectRounds: number;
+}
+
+export interface PersonalRecordsStore {
+  version: 1;
+  quiz: Record<string, QuizRecord>;
+  blitz: Record<string, BlitzRecord>;
+  lifetime: LifetimeStats;
+}
+
+export interface QuizRunInput {
+  mode: QuizMode;
+  capitalsSubMode?: CapitalsSubMode;
+  selection: PoolSelection;
+  selectionLabel: string;
+  roundLength: RoundLength;
+  score: number;
+  correctCount: number;
+  firstTryCount: number;
+  totalCount: number;
+  bestStreak: number;
+  elapsedSeconds: number;
+}
+
+export interface QuizRecordOutcome {
+  store: PersonalRecordsStore;
+  record: QuizRecord;
+  previousBest: QuizRecord | null;
+  badges: string[];
+  isNewRecord: boolean;
+}
+
+export interface BlitzRunInput {
+  selection: PoolSelection;
+  selectionLabel: string;
+  duration: BlitzDuration;
+  foundCount: number;
+  totalCount: number;
+  elapsedSeconds: number;
+}
+
+export interface BlitzRecordOutcome {
+  store: PersonalRecordsStore;
+  record: BlitzRecord;
+  previousBest: BlitzRecord | null;
+  badges: string[];
+  isNewRecord: boolean;
+}
+
+export function createEmptyRecordsStore(): PersonalRecordsStore {
+  return {
+    version: 1,
+    quiz: {},
+    blitz: {},
+    lifetime: {
+      totalRoundsCompleted: 0,
+      totalCountriesSolved: 0,
+      bestAllTimeStreak: 0,
+      perfectRounds: 0,
+    },
+  };
+}
+
+export function getQuizRecordKey(
+  mode: QuizMode,
+  selection: PoolSelection,
+  roundLength: RoundLength,
+  capitalsSubMode?: CapitalsSubMode,
+): string {
+  const modePart = mode === 'capitals' ? `capitals:${capitalsSubMode ?? 'name-capital'}` : mode;
+  return `${modePart}|${selection}|${String(roundLength)}`;
+}
+
+export function getBlitzRecordKey(selection: PoolSelection, duration: BlitzDuration): string {
+  return `blitz|${selection}|${duration}`;
+}
+
+export function loadPersonalRecords(): PersonalRecordsStore {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createEmptyRecordsStore();
+    const parsed = JSON.parse(raw) as Partial<PersonalRecordsStore>;
+    if (!parsed || typeof parsed !== 'object') return createEmptyRecordsStore();
+    return {
+      version: 1,
+      quiz: parsed.quiz && typeof parsed.quiz === 'object' ? parsed.quiz : {},
+      blitz: parsed.blitz && typeof parsed.blitz === 'object' ? parsed.blitz : {},
+      lifetime: {
+        totalRoundsCompleted: Number(parsed.lifetime?.totalRoundsCompleted) || 0,
+        totalCountriesSolved: Number(parsed.lifetime?.totalCountriesSolved) || 0,
+        bestAllTimeStreak: Number(parsed.lifetime?.bestAllTimeStreak) || 0,
+        perfectRounds: Number(parsed.lifetime?.perfectRounds) || 0,
+      },
+    };
+  } catch {
+    return createEmptyRecordsStore();
+  }
+}
+
+export function savePersonalRecords(store: PersonalRecordsStore): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // Ignore storage quota or private-browsing failures
+  }
+}
+
+export function clearPersonalRecords(): PersonalRecordsStore {
+  const empty = createEmptyRecordsStore();
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  return empty;
+}
+
+export function recordQuizCompletion(
+  prevStore: PersonalRecordsStore,
+  run: QuizRunInput,
+): QuizRecordOutcome {
+  const key = getQuizRecordKey(run.mode, run.selection, run.roundLength, run.capitalsSubMode);
+  const existing = prevStore.quiz[key] ?? null;
+  const accuracy = run.totalCount > 0 ? Math.round((run.correctCount / run.totalCount) * 100) : 0;
+  const isPerfect = run.totalCount > 0 && run.correctCount === run.totalCount;
+  const now = Date.now();
+
+  const badges: string[] = [];
+
+  if (!existing) {
+    if (run.correctCount > 0) {
+      badges.push('First Personal Best');
+    }
+  } else {
+    if (run.score > existing.bestScore) badges.push('New Best Score');
+    if (accuracy > existing.bestAccuracy) badges.push('New Best Accuracy');
+    if (
+      isPerfect &&
+      (existing.fastestPerfectSeconds === undefined ||
+        run.elapsedSeconds < existing.fastestPerfectSeconds)
+    ) {
+      badges.push('Fastest Perfect');
+    }
+    if (run.bestStreak > existing.bestStreak && run.bestStreak >= 3) {
+      badges.push('New Best Streak');
+    }
+  }
+
+  const nextRecord: QuizRecord = existing
+    ? {
+        ...existing,
+        selectionLabel: run.selectionLabel,
+        bestScore: Math.max(existing.bestScore, run.score),
+        bestAccuracy: Math.max(existing.bestAccuracy, accuracy),
+        bestCorrect: Math.max(existing.bestCorrect, run.correctCount),
+        totalCount: run.totalCount,
+        bestFirstTryCount: Math.max(existing.bestFirstTryCount, run.firstTryCount),
+        bestStreak: Math.max(existing.bestStreak, run.bestStreak),
+        fastestPerfectSeconds: isPerfect
+          ? existing.fastestPerfectSeconds !== undefined
+            ? Math.min(existing.fastestPerfectSeconds, run.elapsedSeconds)
+            : run.elapsedSeconds
+          : existing.fastestPerfectSeconds,
+        gamesPlayed: existing.gamesPlayed + 1,
+        updatedAt: now,
+      }
+    : {
+        key,
+        mode: run.mode,
+        capitalsSubMode: run.mode === 'capitals' ? run.capitalsSubMode : undefined,
+        selection: run.selection,
+        selectionLabel: run.selectionLabel,
+        roundLength: run.roundLength,
+        bestScore: run.score,
+        bestAccuracy: accuracy,
+        bestCorrect: run.correctCount,
+        totalCount: run.totalCount,
+        bestFirstTryCount: run.firstTryCount,
+        bestStreak: run.bestStreak,
+        fastestPerfectSeconds: isPerfect ? run.elapsedSeconds : undefined,
+        gamesPlayed: 1,
+        updatedAt: now,
+      };
+
+  const nextStore: PersonalRecordsStore = {
+    ...prevStore,
+    quiz: {
+      ...prevStore.quiz,
+      [key]: nextRecord,
+    },
+    lifetime: {
+      totalRoundsCompleted: prevStore.lifetime.totalRoundsCompleted + 1,
+      totalCountriesSolved: prevStore.lifetime.totalCountriesSolved + run.correctCount,
+      bestAllTimeStreak: Math.max(prevStore.lifetime.bestAllTimeStreak, run.bestStreak),
+      perfectRounds: prevStore.lifetime.perfectRounds + (isPerfect ? 1 : 0),
+    },
+  };
+
+  savePersonalRecords(nextStore);
+
+  return {
+    store: nextStore,
+    record: nextRecord,
+    previousBest: existing,
+    badges,
+    isNewRecord: badges.length > 0,
+  };
+}
+
+export function recordBlitzCompletion(
+  prevStore: PersonalRecordsStore,
+  run: BlitzRunInput,
+): BlitzRecordOutcome {
+  const key = getBlitzRecordKey(run.selection, run.duration);
+  const existing = prevStore.blitz[key] ?? null;
+  const pct = run.totalCount > 0 ? Math.round((run.foundCount / run.totalCount) * 100) : 0;
+  const isFull = run.totalCount > 0 && run.foundCount >= run.totalCount;
+  const now = Date.now();
+
+  const badges: string[] = [];
+
+  if (!existing) {
+    if (run.foundCount > 0) badges.push('First Personal Best');
+  } else {
+    if (run.foundCount > existing.bestFound) badges.push('Most Countries Named');
+    if (
+      isFull &&
+      (existing.fastestFullSeconds === undefined ||
+        run.elapsedSeconds < existing.fastestFullSeconds)
+    ) {
+      badges.push('Fastest 100%');
+    }
+  }
+
+  const nextRecord: BlitzRecord = existing
+    ? {
+        ...existing,
+        selectionLabel: run.selectionLabel,
+        bestFound: Math.max(existing.bestFound, run.foundCount),
+        totalCount: run.totalCount,
+        bestPct: Math.max(existing.bestPct, pct),
+        fastestFullSeconds: isFull
+          ? existing.fastestFullSeconds !== undefined
+            ? Math.min(existing.fastestFullSeconds, run.elapsedSeconds)
+            : run.elapsedSeconds
+          : existing.fastestFullSeconds,
+        gamesPlayed: existing.gamesPlayed + 1,
+        updatedAt: now,
+      }
+    : {
+        key,
+        selection: run.selection,
+        selectionLabel: run.selectionLabel,
+        duration: run.duration,
+        bestFound: run.foundCount,
+        totalCount: run.totalCount,
+        bestPct: pct,
+        fastestFullSeconds: isFull ? run.elapsedSeconds : undefined,
+        gamesPlayed: 1,
+        updatedAt: now,
+      };
+
+  const nextStore: PersonalRecordsStore = {
+    ...prevStore,
+    blitz: {
+      ...prevStore.blitz,
+      [key]: nextRecord,
+    },
+    lifetime: {
+      ...prevStore.lifetime,
+      totalRoundsCompleted: prevStore.lifetime.totalRoundsCompleted + 1,
+      totalCountriesSolved: prevStore.lifetime.totalCountriesSolved + run.foundCount,
+      perfectRounds: prevStore.lifetime.perfectRounds + (isFull ? 1 : 0),
+    },
+  };
+
+  savePersonalRecords(nextStore);
+
+  return {
+    store: nextStore,
+    record: nextRecord,
+    previousBest: existing,
+    badges,
+    isNewRecord: badges.length > 0,
+  };
+}
+
+export function formatModeLabel(mode: QuizMode, capitalsSubMode?: CapitalsSubMode): string {
+  if (mode === 'pinpoint') return 'Pinpoint';
+  if (mode === 'identify') return 'Identify';
+  return capitalsSubMode === 'find-globe' ? 'Capitals (Globe)' : 'Capitals';
+}
+
+export function formatBlitzDurationLabel(duration: BlitzDuration): string {
+  if (duration === 0) return 'No Limit';
+  return `${Math.round(duration / 60)}m`;
+}
