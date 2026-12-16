@@ -1,4 +1,5 @@
 import { COUNTRY_BY_ID, TERRITORY_INFO_BY_ID, type CountryMeta, type TerritoryInfo } from './countries';
+import { COUNTRY_STATS_BY_ISO2 } from './countryStats';
 import type { GlobeFeature } from '../globe/geoData';
 
 export interface ExploreEntity {
@@ -133,13 +134,17 @@ interface WikiSummaryResponse {
   content_urls?: { desktop?: { page?: string } };
 }
 
-interface RestCountryResponse {
-  population?: number;
-  area?: number;
-  languages?: Record<string, string>;
-  currencies?: Record<string, { name?: string; symbol?: string }>;
-  demonyms?: { eng?: { m?: string; f?: string } };
-  landlocked?: boolean;
+export function getBaseEnrichedCountryInfo(entity: ExploreEntity): EnrichedCountryInfo {
+  const staticStats = entity.iso2 ? COUNTRY_STATS_BY_ISO2[entity.iso2.toUpperCase()] : undefined;
+  return {
+    wikiUrl: getWikipediaUrl(entity.wikiTitle),
+    population: staticStats?.population,
+    areaKm2: staticStats?.areaKm2 ?? entity.localAreaKm2,
+    languages: staticStats?.languages,
+    currencies: staticStats?.currencies,
+    demonym: staticStats?.demonym,
+    landlocked: staticStats?.landlocked,
+  };
 }
 
 export async function fetchEnrichedCountryInfo(
@@ -149,60 +154,36 @@ export async function fetchEnrichedCountryInfo(
   const cached = infoCache.get(entity.featureKey);
   if (cached) return cached;
 
-  const fallbackWikiUrl = getWikipediaUrl(entity.wikiTitle);
+  const base = getBaseEnrichedCountryInfo(entity);
   const wikiSlug = entity.wikiTitle.includes('%')
     ? entity.wikiTitle
     : encodeURIComponent(entity.wikiTitle);
 
-  const wikiPromise = fetch(
-    `https://en.wikipedia.org/api/rest_v1/page/summary/${wikiSlug}`,
-    {
-      signal,
-      headers: { Accept: 'application/json' },
-    },
-  ).then(async (res) => {
-    if (!res.ok) return null;
-    return (await res.json()) as WikiSummaryResponse;
-  });
-
-  const restPromise = entity.iso2
-    ? fetch(
-        `https://restcountries.com/v3.1/alpha/${encodeURIComponent(entity.iso2)}?fields=population,area,languages,currencies,demonyms,landlocked`,
-        { signal },
-      ).then(async (res) => {
-        if (!res.ok) return null;
-        const json = await res.json();
-        return (Array.isArray(json) ? json[0] : json) as RestCountryResponse;
-      })
-    : Promise.resolve(null);
-
-  const [wikiRes, restRes] = await Promise.allSettled([wikiPromise, restPromise]);
-
-  const wiki = wikiRes.status === 'fulfilled' ? wikiRes.value : null;
-  const rest = restRes.status === 'fulfilled' ? restRes.value : null;
-
-  const languages = rest?.languages ? Object.values(rest.languages).slice(0, 3) : undefined;
-  const currencies = rest?.currencies
-    ? Object.values(rest.currencies)
-        .map((cur) => (cur.symbol ? `${cur.name} (${cur.symbol})` : cur.name ?? ''))
-        .filter(Boolean)
-        .slice(0, 2)
-    : undefined;
+  let wiki: WikiSummaryResponse | null = null;
+  try {
+    const res = await fetch(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${wikiSlug}`,
+      {
+        signal,
+        headers: { Accept: 'application/json' },
+      },
+    );
+    if (res.ok) {
+      wiki = (await res.json()) as WikiSummaryResponse;
+    }
+  } catch {
+    wiki = null;
+  }
 
   const enriched: EnrichedCountryInfo = {
-    wikiUrl: wiki?.content_urls?.desktop?.page ?? fallbackWikiUrl,
+    ...base,
+    wikiUrl: wiki?.content_urls?.desktop?.page ?? base.wikiUrl,
     wikiDescription: wiki?.description,
     wikiExtract: wiki?.extract,
-    population: typeof rest?.population === 'number' && rest.population > 0 ? rest.population : undefined,
-    areaKm2: typeof rest?.area === 'number' && rest.area > 0 ? rest.area : entity.localAreaKm2,
-    languages: languages && languages.length > 0 ? languages : undefined,
-    currencies: currencies && currencies.length > 0 ? currencies : undefined,
-    demonym: rest?.demonyms?.eng?.m,
-    landlocked: typeof rest?.landlocked === 'boolean' ? rest.landlocked : undefined,
   };
 
-  // Only cache if we got at least one live response (so offline retries work when back online)
-  if (wiki || rest) {
+  // Only cache when we got a live Wikipedia response (so offline retries work when back online)
+  if (wiki) {
     infoCache.set(entity.featureKey, enriched);
   }
 

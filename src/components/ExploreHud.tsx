@@ -24,6 +24,7 @@ import {
   formatAreaKm2,
   formatPopulation,
   getAllSearchableTerritories,
+  getBaseEnrichedCountryInfo,
   getWikipediaUrl,
   territoryToExploreEntity,
   type EnrichedCountryInfo,
@@ -53,7 +54,10 @@ export function ExploreHud({
 }: ExploreHudProps) {
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
-  const [enriched, setEnriched] = useState<EnrichedCountryInfo | null>(null);
+  const [enrichedState, setEnrichedState] = useState<{
+    key: string;
+    data: EnrichedCountryInfo;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [expandedExtract, setExpandedExtract] = useState(false);
   const [listMenuOpen, setListMenuOpen] = useState(false);
@@ -94,25 +98,31 @@ export function ExploreHud({
     return matches;
   }, [query, territories, getAreaKm2ForKey]);
 
-  // Fetch Wikipedia summary + REST Countries stats when selection changes
+  const baseInfo = useMemo(
+    () => (selectedEntity ? getBaseEnrichedCountryInfo(selectedEntity) : null),
+    [selectedEntity],
+  );
+
+  // Fetch Wikipedia summary when selection changes (bundled stats are already available synchronously)
   useEffect(() => {
     if (!selectedEntity) {
-      setEnriched(null);
+      setEnrichedState(null);
       setLoading(false);
       setExpandedExtract(false);
       return;
     }
 
     const controller = new AbortController();
+    const key = selectedEntity.featureKey;
     setLoading(true);
-    setEnriched(null);
+    setEnrichedState({ key, data: getBaseEnrichedCountryInfo(selectedEntity) });
     setExpandedExtract(false);
     setListMenuOpen(false);
 
     fetchEnrichedCountryInfo(selectedEntity, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) {
-          setEnriched(data);
+          setEnrichedState({ key, data });
           setLoading(false);
         }
       })
@@ -125,16 +135,19 @@ export function ExploreHud({
     return () => controller.abort();
   }, [selectedEntity]);
 
+  const activeEnriched =
+    selectedEntity && enrichedState?.key === selectedEntity.featureKey ? enrichedState.data : null;
+  const info = activeEnriched ?? baseInfo;
   const parentCountry = selectedEntity?.parentCountryId
     ? COUNTRY_BY_ID[selectedEntity.parentCountryId]
     : undefined;
 
-  const displayArea = enriched?.areaKm2 ?? selectedEntity?.localAreaKm2;
+  const displayArea = info?.areaKm2 ?? selectedEntity?.localAreaKm2;
   const density =
-    enriched?.population && displayArea && displayArea > 0
-      ? Math.round(enriched.population / displayArea)
+    info?.population && displayArea && displayArea > 0
+      ? Math.round(info.population / displayArea)
       : undefined;
-  const wikiUrl = enriched?.wikiUrl ?? (selectedEntity ? getWikipediaUrl(selectedEntity.wikiTitle) : '#');
+  const wikiUrl = info?.wikiUrl ?? (selectedEntity ? getWikipediaUrl(selectedEntity.wikiTitle) : '#');
 
   return (
     <>
@@ -247,13 +260,7 @@ export function ExploreHud({
             <div className="explore-stat-cell">
               <div className="explore-stat-label">Population</div>
               <div className="explore-stat-value mono">
-                {enriched?.population ? (
-                  formatPopulation(enriched.population)
-                ) : loading ? (
-                  <span className="skeleton-inline" />
-                ) : (
-                  '—'
-                )}
+                {info?.population ? formatPopulation(info.population) : '—'}
               </div>
             </div>
 
@@ -273,32 +280,20 @@ export function ExploreHud({
               </div>
             </div>
 
-            {(enriched?.languages || loading) && (
+            {info?.languages && (
               <div className="explore-stat-cell">
                 <div className="explore-stat-label">Languages</div>
-                <div className="explore-stat-value">
-                  {enriched?.languages ? (
-                    enriched.languages.join(', ')
-                  ) : (
-                    <span className="skeleton-inline" />
-                  )}
-                </div>
+                <div className="explore-stat-value">{info.languages.join(', ')}</div>
               </div>
             )}
 
-            {(enriched?.currencies || enriched?.demonym || loading) && (
+            {(info?.currencies || info?.demonym) && (
               <div className="explore-stat-cell">
                 <div className="explore-stat-label">
-                  {enriched?.currencies ? 'Currency' : 'Demonym'}
+                  {info?.currencies ? 'Currency' : 'Demonym'}
                 </div>
                 <div className="explore-stat-value">
-                  {enriched?.currencies ? (
-                    enriched.currencies[0]
-                  ) : enriched?.demonym ? (
-                    enriched.demonym
-                  ) : (
-                    <span className="skeleton-inline" />
-                  )}
+                  {info?.currencies ? info.currencies[0] : info?.demonym}
                 </div>
               </div>
             )}
@@ -310,25 +305,25 @@ export function ExploreHud({
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <BookOpen size={12} /> Overview
               </span>
-              {enriched?.landlocked !== undefined && (
+              {info?.landlocked !== undefined && (
                 <span className="explore-geo-tag">
-                  {enriched.landlocked ? 'Landlocked' : 'Coastal'}
+                  {info.landlocked ? 'Landlocked' : 'Coastal'}
                 </span>
               )}
             </div>
 
-            {loading && !enriched?.wikiExtract ? (
+            {loading && !info?.wikiExtract ? (
               <div className="skeleton-paragraph">
                 <span className="skeleton-line" style={{ width: '96%' }} />
                 <span className="skeleton-line" style={{ width: '91%' }} />
                 <span className="skeleton-line" style={{ width: '74%' }} />
               </div>
-            ) : enriched?.wikiExtract ? (
+            ) : info?.wikiExtract ? (
               <>
                 <p className={`explore-extract ${expandedExtract ? 'expanded' : ''}`}>
-                  {enriched.wikiExtract}
+                  {info.wikiExtract}
                 </p>
-                {enriched.wikiExtract.length > 260 && (
+                {info.wikiExtract.length > 260 && (
                   <button
                     type="button"
                     className="extract-toggle-btn"
