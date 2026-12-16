@@ -1,4 +1,4 @@
-import { CircleDot, Compass, Minus, Plus } from 'lucide-react';
+import { CircleDot, Compass, Minus, Plus, Tag } from 'lucide-react';
 
 interface GlobeControlsProps {
   onZoomIn: () => void;
@@ -6,6 +6,9 @@ interface GlobeControlsProps {
   onResetView: () => void;
   showMicrostateDots: boolean;
   onToggleMicrostateDots: () => void;
+  showLabelsToggle?: boolean;
+  labelsEnabled?: boolean;
+  onToggleLabels?: () => void;
 }
 
 export function GlobeControls({
@@ -14,6 +17,9 @@ export function GlobeControls({
   onResetView,
   showMicrostateDots,
   onToggleMicrostateDots,
+  showLabelsToggle = false,
+  labelsEnabled = true,
+  onToggleLabels,
 }: GlobeControlsProps) {
   return (
     <div className="globe-controls hud-interactive">
@@ -46,6 +52,18 @@ export function GlobeControls({
           <Compass size={17} />
         </button>
       </div>
+
+      {showLabelsToggle && onToggleLabels && (
+        <button
+          type="button"
+          className={`icon-btn glass-panel ${labelsEnabled ? 'active' : ''}`}
+          onClick={onToggleLabels}
+          title={labelsEnabled ? 'Hide country labels' : 'Show country labels'}
+          aria-label="Toggle country labels"
+        >
+          <Tag size={16} />
+        </button>
+      )}
 
       <button
         type="button"

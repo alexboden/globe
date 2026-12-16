@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { COUNTRY_BY_ID } from '../data/countries';
 import { getWorldGeoDataset, pickGlobeFeature, type GlobeFeature, type WorldGeoDataset } from './geoData';
 import {
   BORDER_RADIUS,
@@ -143,6 +144,38 @@ interface WrongFlash {
   until: number;
 }
 
+interface LabelItem {
+  key: string;
+  label: string;
+  capital?: string;
+  isTerritory: boolean;
+  worldPos: THREE.Vector3;
+  normal: THREE.Vector3;
+  area: number;
+  /** Maximum camera altitude (camDist - 1) at which this label becomes eligible */
+  maxAlt: number;
+  fontSize: number;
+}
+
+/** Concise map labels for long country names so they fit cleanly inside borders */
+const SHORT_MAP_LABELS: Record<string, string> = {
+  '180': 'DR Congo',
+  '178': 'Rep. of Congo',
+  '140': 'Central African Rep.',
+  '070': 'Bosnia & Herz.',
+  '784': 'UAE',
+  '214': 'Dominican Rep.',
+  '226': 'Eq. Guinea',
+  '670': 'St. Vincent & Gren.',
+  '659': 'St. Kitts & Nevis',
+  '028': 'Antigua & Barbuda',
+  '780': 'Trinidad & Tobago',
+  '678': 'São Tomé & Príncipe',
+  '598': 'Papua New Guinea',
+  '826': 'United Kingdom',
+  '840': 'United States',
+};
+
 const MIN_ALTITUDE = 0.14;
 const MAX_ALTITUDE = 3.15;
 const MIN_DISTANCE = 1.0 + MIN_ALTITUDE;
@@ -153,8 +186,16 @@ const MAX_LOG_ALT = Math.log(MAX_ALTITUDE);
 const MAX_LAT = 82;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
-const CAMERA_FOV_DEG = 42;
-const TAN_HALF_FOV = Math.tan((CAMERA_FOV_DEG * 0.5) * DEG2RAD);
+const BASE_FOV_DEG = 42;
+const BASE_TAN_HALF_FOV = Math.tan((BASE_FOV_DEG * 0.5) * DEG2RAD);
+
+/** Compute aspect-aware vertical FOV so portrait phones frame the whole globe cleanly without side clipping */
+function computeAdaptiveFov(width: number, height: number): number {
+  const aspect = width / Math.max(1, height);
+  if (aspect >= 0.92) return BASE_FOV_DEG;
+  const effectiveAspect = Math.max(0.52, aspect);
+  return Math.min(68, 2 * Math.atan(BASE_TAN_HALF_FOV / effectiveAspect) * RAD2DEG);
+}
 
 function hashKey(str: string): number {
   let h = 2166136261;
@@ -217,6 +258,14 @@ export class GlobeEngine {
   private selectedKey: string | null = null;
   private wrongFlashes: WrongFlash[] = [];
   private showMicrostateDots = true;
+  private showLabels = false;
+
+  // HiDPI 2D cartographic label overlay (frame-locked to WebGL render)
+  private labelCanvas: HTMLCanvasElement;
+  private labelCtx: CanvasRenderingContext2D | null;
+  private labelItems: LabelItem[] = [];
+  private labelProjVec = new THREE.Vector3();
+  private labelCamDir = new THREE.Vector3();
 
   // Camera spherical state (lon/lat of point facing camera)
   private camLon = 15;
@@ -276,8 +325,24 @@ export class GlobeEngine {
     this.renderer.toneMappingExposure = 1.08;
     container.appendChild(this.renderer.domElement);
 
+    // 2D HiDPI overlay canvas for crisp, non-overlapping Explore country labels
+    this.labelCanvas = document.createElement('canvas');
+    this.labelCanvas.style.position = 'absolute';
+    this.labelCanvas.style.inset = '0';
+    this.labelCanvas.style.width = '100%';
+    this.labelCanvas.style.height = '100%';
+    this.labelCanvas.style.pointerEvents = 'none';
+    container.appendChild(this.labelCanvas);
+    this.labelCtx = this.labelCanvas.getContext('2d');
+    this.syncLabelCanvasSize();
+
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(CAMERA_FOV_DEG, this.width / this.height, 0.03, 30);
+    this.camera = new THREE.PerspectiveCamera(
+      computeAdaptiveFov(this.width, this.height),
+      this.width / this.height,
+      0.03,
+      30,
+    );
     this.globeGroup = new THREE.Group();
     this.scene.add(this.globeGroup);
 
@@ -303,6 +368,7 @@ export class GlobeEngine {
     this.setupGraticule();
     this.setupLandAndBorders();
     this.setupMicrostateRings();
+    this.setupLabelItems();
     this.recolorAllCountries();
     this.updateCameraPosition();
 
@@ -574,6 +640,202 @@ export class GlobeEngine {
 
   public setAutoRotate(enabled: boolean): void {
     this.autoRotate = enabled;
+  }
+
+  public setShowLabels(show: boolean): void {
+    if (this.showLabels === show) return;
+    this.showLabels = show;
+    if (!show && this.labelCtx) {
+      this.labelCtx.clearRect(0, 0, this.width, this.height);
+    }
+  }
+
+  private syncLabelCanvasSize(): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.labelCanvas.width = Math.max(1, Math.round(this.width * dpr));
+    this.labelCanvas.height = Math.max(1, Math.round(this.height * dpr));
+    if (this.labelCtx) {
+      this.labelCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+  }
+
+  private setupLabelItems(): void {
+    const items: LabelItem[] = [];
+
+    for (const gf of this.dataset.features) {
+      if (!gf.countryId && !gf.territoryInfo) continue;
+
+      const worldPos = lonLatToVec3(gf.focusCenter[0], gf.focusCenter[1], 1.003);
+      const normal = worldPos.clone().normalize();
+      const area = gf.area;
+      const isTerritory = gf.countryId === null;
+
+      // Progressive zoom visibility thresholds by country area
+      let maxAlt = 3.5;
+      let fontSize = 11;
+      if (area >= 4e-2) {
+        maxAlt = 3.5;
+        fontSize = 12.5;
+      } else if (area >= 8e-3) {
+        maxAlt = 3.2;
+        fontSize = 11.5;
+      } else if (area >= 1.8e-3) {
+        maxAlt = 2.45;
+        fontSize = 11;
+      } else if (area >= 3.5e-4) {
+        maxAlt = 1.65;
+        fontSize = 10.5;
+      } else if (area >= 4e-5) {
+        maxAlt = 1.1;
+        fontSize = 10;
+      } else {
+        maxAlt = 0.72;
+        fontSize = 10;
+      }
+
+      const meta = gf.countryId ? COUNTRY_BY_ID[gf.countryId] : undefined;
+      const label = (gf.countryId && SHORT_MAP_LABELS[gf.countryId]) || gf.name;
+
+      items.push({
+        key: gf.key,
+        label,
+        capital: meta?.capital ?? gf.territoryInfo?.capital,
+        isTerritory,
+        worldPos,
+        normal,
+        area,
+        maxAlt,
+        fontSize,
+      });
+    }
+
+    // Sort largest area first so major nations win screen-space collision priority when zoomed out
+    items.sort((a, b) => b.area - a.area);
+    this.labelItems = items;
+  }
+
+  private renderLabels(): void {
+    const ctx = this.labelCtx;
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, this.width, this.height);
+    if (!this.showLabels) return;
+
+    const altitude = Math.max(MIN_ALTITUDE, this.camDist - 1.0);
+    const horizonCos = 1.0 / Math.max(1.01, this.camDist);
+    const minDot = horizonCos + 0.06;
+    const fadeSpan = 0.22;
+
+    this.labelCamDir.copy(this.camera.position).normalize();
+    const halfW = this.width * 0.5;
+    const halfH = this.height * 0.5;
+
+    // Screen-space collision boxes: [x0, y0, x1, y1]
+    const placed: [number, number, number, number][] = [];
+
+    // Helper to try placing & drawing a single label
+    const tryDraw = (item: LabelItem, isHighlighted: boolean): void => {
+      if (!isHighlighted && altitude > item.maxAlt) return;
+
+      const dot = item.normal.dot(this.labelCamDir);
+      if (dot < minDot) return;
+
+      this.labelProjVec.copy(item.worldPos).project(this.camera);
+      if (this.labelProjVec.z > 1) return;
+
+      const sx = this.labelProjVec.x * halfW + halfW;
+      const sy = -this.labelProjVec.y * halfH + halfH;
+
+      // Cull outside viewport margins (keep clear of very top nav bar)
+      if (sx < 18 || sx > this.width - 18 || sy < 66 || sy > this.height - 20) return;
+
+      const limbAlpha = Math.max(0, Math.min(1, (dot - minDot) / fadeSpan));
+      const zoomFade = isHighlighted
+        ? 1
+        : Math.max(0, Math.min(1, (item.maxAlt - altitude) / 0.28 + 0.2));
+      const alpha = Math.min(limbAlpha, zoomFade);
+      if (alpha < 0.06) return;
+
+      const size = isHighlighted ? Math.max(12.5, item.fontSize + 1) : item.fontSize;
+      const weight = isHighlighted ? '700' : item.isTerritory ? '500' : '600';
+      const style = item.isTerritory ? 'italic ' : '';
+      const displayText = item.area >= 8e-3 && !item.isTerritory
+        ? item.label.toUpperCase()
+        : item.label;
+
+      ctx.font = `${style}${weight} ${size}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+      const textWidth = ctx.measureText(displayText).width;
+      const hasCapitalSub = isHighlighted && item.key === this.selectedKey && Boolean(item.capital);
+      const boxH = hasCapitalSub ? size + 16 : size + 6;
+      const padX = 7;
+      const padY = 4;
+
+      const x0 = sx - textWidth * 0.5 - padX;
+      const x1 = sx + textWidth * 0.5 + padX;
+      const y0 = sy - boxH * 0.5 - padY;
+      const y1 = sy + boxH * 0.5 + padY;
+
+      // Skip if overlapping a higher-priority label (active selected/hovered always draws first!)
+      if (!isHighlighted) {
+        for (let i = 0; i < placed.length; i++) {
+          const b = placed[i];
+          if (x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]) {
+            return;
+          }
+        }
+      }
+      placed.push([x0, y0, x1, y1]);
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = isHighlighted ? 4.2 : 3.2;
+      ctx.strokeStyle = 'rgba(5, 13, 24, 0.88)';
+
+      const fill = isHighlighted
+        ? '#fde047'
+        : item.isTerritory
+          ? '#bae6fd'
+          : this.theme === 'oceanic'
+            ? '#f8fafc'
+            : '#e6eff8';
+
+      ctx.strokeText(displayText, sx, sy);
+      ctx.fillStyle = fill;
+      ctx.fillText(displayText, sx, sy);
+
+      if (hasCapitalSub && item.capital) {
+        ctx.font = '500 10.5px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.lineWidth = 3;
+        ctx.strokeText(item.capital, sx, sy + size + 2);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(item.capital, sx, sy + size + 2);
+      }
+      ctx.restore();
+    };
+
+    // Pass 1: Selected & hovered items always get top priority
+    const activeKeys = new Set<string>();
+    if (this.selectedKey) activeKeys.add(this.selectedKey);
+    if (this.hoveredKey) activeKeys.add(this.hoveredKey);
+
+    if (activeKeys.size > 0) {
+      for (let i = 0; i < this.labelItems.length; i++) {
+        const item = this.labelItems[i];
+        if (activeKeys.has(item.key)) {
+          tryDraw(item, true);
+        }
+      }
+    }
+
+    // Pass 2: All remaining countries & notable territories ordered by area
+    for (let i = 0; i < this.labelItems.length; i++) {
+      const item = this.labelItems[i];
+      if (activeKeys.has(item.key)) continue;
+      tryDraw(item, false);
+    }
   }
 
   public setCountryStates(states: Map<string, CountryState>): void {
@@ -863,7 +1125,11 @@ export class GlobeEngine {
     }
   }
 
-  private pickAtClientCoords(clientX: number, clientY: number): GlobeFeature | null {
+  private pickAtClientCoords(
+    clientX: number,
+    clientY: number,
+    isTouch = false,
+  ): GlobeFeature | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -873,9 +1139,9 @@ export class GlobeEngine {
     if (!hit) return null;
 
     const [lon, lat] = vec3ToLonLat(this.rayHit);
-    // Forgiving microstate click radius scales with zoom (tight when zoomed in, comfortable when zoomed out)
+    // Forgiving microstate click radius scales with zoom (slightly more forgiving for fingertip taps)
     const zoomT = Math.max(0, Math.min(1, (this.camDist - MIN_DISTANCE) / (MAX_DISTANCE - MIN_DISTANCE)));
-    const microToleranceDeg = 0.45 + zoomT * 1.35;
+    const microToleranceDeg = (0.45 + zoomT * 1.35) * (isTouch ? 1.38 : 1.0);
     return pickGlobeFeature(this.dataset, lon, lat, microToleranceDeg);
   }
 
@@ -976,14 +1242,16 @@ export class GlobeEngine {
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
 
-      if (Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) > 5) {
+      const dragThresh = e.pointerType === 'touch' ? 10 : 5;
+      if (Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) > dragThresh) {
         this.dragMoved = true;
       }
 
-      // Exact surface-locked degrees-per-pixel based on camera altitude & FOV:
-      // keeps dragging silky 1:1 under your cursor even when zoomed all the way into microstates!
+      // Exact surface-locked degrees-per-pixel based on camera altitude & current adaptive FOV:
+      // keeps dragging silky 1:1 under your cursor/finger even when zoomed into microstates!
       const altitude = Math.max(MIN_ALTITUDE, this.camDist - 1.0);
-      const degPerPx = ((2 * TAN_HALF_FOV * altitude * RAD2DEG) / Math.max(300, this.height)) * 1.12;
+      const tanHalfFov = Math.tan((this.camera.fov * 0.5) * DEG2RAD);
+      const degPerPx = ((2 * tanHalfFov * altitude * RAD2DEG) / Math.max(300, this.height)) * 1.12;
       const cosLat = Math.max(0.28, Math.cos(this.targetLat * DEG2RAD));
 
       const dLon = (-dx * degPerPx) / cosLat;
@@ -1000,6 +1268,9 @@ export class GlobeEngine {
       return;
     }
 
+    // Skip hover raycasting for touch pointers so tooltips don't stick after tapping
+    if (e.pointerType === 'touch') return;
+
     // Hover picking when pointer is over the canvas
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (
@@ -1008,13 +1279,23 @@ export class GlobeEngine {
       e.clientY >= rect.top &&
       e.clientY <= rect.bottom
     ) {
-      const hit = this.pickAtClientCoords(e.clientX, e.clientY);
+      const hit = this.pickAtClientCoords(e.clientX, e.clientY, false);
       this.setHoveredFeature(hit, e.clientX, e.clientY);
     }
   };
 
   private onPointerUp = (e: PointerEvent): void => {
     this.activePointers.delete(e.pointerId);
+
+    // If transitioning from 2-finger pinch down to 1 finger, sync coords cleanly without jumping
+    if (this.activePointers.size === 1) {
+      const remaining = [...this.activePointers.values()][0];
+      this.lastPointerX = remaining.x;
+      this.lastPointerY = remaining.y;
+      this.dragMoved = true;
+      return;
+    }
+
     if (!this.isDragging) return;
     this.isDragging = false;
     this.renderer.domElement.style.cursor = this.hoveredKey ? 'pointer' : 'grab';
@@ -1031,7 +1312,7 @@ export class GlobeEngine {
     }
 
     if (!this.dragMoved) {
-      const hit = this.pickAtClientCoords(e.clientX, e.clientY);
+      const hit = this.pickAtClientCoords(e.clientX, e.clientY, e.pointerType === 'touch');
       if (hit) {
         this.callbacks.onCountryClick?.(hit);
       }
@@ -1067,9 +1348,11 @@ export class GlobeEngine {
     this.width = Math.max(1, this.container.clientWidth);
     this.height = Math.max(1, this.container.clientHeight);
 
+    this.camera.fov = computeAdaptiveFov(this.width, this.height);
     this.camera.aspect = this.width / this.height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(this.width, this.height);
+    this.syncLabelCanvasSize();
 
     this.internalBorderMat.resolution.set(this.width, this.height);
     this.coastBorderMat.resolution.set(this.width, this.height);
@@ -1160,6 +1443,7 @@ export class GlobeEngine {
 
     this.updateCameraPosition();
     this.renderer.render(this.scene, this.camera);
+    this.renderLabels();
   };
 
   public dispose(): void {
@@ -1178,6 +1462,9 @@ export class GlobeEngine {
     this.renderer.dispose();
     if (dom.parentNode === this.container) {
       this.container.removeChild(dom);
+    }
+    if (this.labelCanvas.parentNode === this.container) {
+      this.container.removeChild(this.labelCanvas);
     }
   }
 }

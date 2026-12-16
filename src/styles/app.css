@@ -27,12 +27,14 @@
   --radius-lg: 18px;
   --radius-md: 12px;
   --radius-sm: 8px;
+  --kb-offset: 0px;
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -42,18 +44,22 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   font-family: var(--font-sans);
   color: var(--text-primary);
   background: #06101e;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  touch-action: manipulation;
 }
 
 .app-shell {
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: radial-gradient(circle at 50% 48%, #10243d 0%, #071221 55%, #040a14 100%);
   transition: background 0.35s ease;
@@ -145,6 +151,12 @@ body,
   border-radius: var(--radius-pill);
   overflow-x: auto;
   max-width: 100%;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mode-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .mode-tab {
@@ -1633,4 +1645,294 @@ body,
   flex-wrap: wrap;
   padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
+}
+
+/* ==================== MOBILE & TABLET POLISH ==================== */
+.top-bar {
+  top: max(12px, env(safe-area-inset-top));
+}
+
+.bottom-dock {
+  bottom: calc(max(20px, env(safe-area-inset-bottom)) + var(--kb-offset, 0px));
+  transition: bottom 0.16s ease-out;
+}
+
+.globe-controls {
+  bottom: max(20px, env(safe-area-inset-bottom));
+}
+
+@media (max-width: 960px) {
+  .top-bar {
+    gap: 8px;
+  }
+
+  .prompt-stack {
+    top: calc(max(10px, env(safe-area-inset-top)) + 100px);
+    width: min(600px, calc(100vw - 24px));
+  }
+
+  .region-select {
+    max-width: 140px;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-width: 640px) {
+  .top-bar {
+    top: max(8px, env(safe-area-inset-top));
+    left: 10px;
+    right: 10px;
+    gap: 6px;
+  }
+
+  .brand-chip {
+    padding: 6px 8px;
+    gap: 0;
+  }
+
+  .brand-title {
+    display: none;
+  }
+
+  .utility-group {
+    gap: 5px;
+  }
+
+  .region-select-wrap {
+    height: 36px;
+    padding: 0 9px;
+  }
+
+  .region-select {
+    font-size: 13px;
+    max-width: 112px;
+    padding-right: 6px;
+  }
+
+  .lists-trigger-btn {
+    height: 36px;
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+
+  .lists-trigger-btn > span:first-of-type {
+    display: none;
+  }
+
+  .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .mode-tabs {
+    padding: 3px;
+    gap: 2px;
+    justify-content: flex-start;
+  }
+
+  .mode-tab {
+    font-size: 12px;
+    padding: 6px 10px;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  /* Compact Prompt Card so the 3D globe stays front-and-center */
+  .prompt-stack {
+    top: calc(max(8px, env(safe-area-inset-top)) + 90px);
+    width: calc(100vw - 20px);
+    gap: 6px;
+  }
+
+  .prompt-card {
+    padding: 10px 12px;
+    gap: 7px;
+    border-radius: 14px;
+  }
+
+  .prompt-kicker {
+    font-size: 10px;
+    letter-spacing: 0.08em;
+  }
+
+  .stat-pills {
+    gap: 5px;
+  }
+
+  .stat-pill {
+    font-size: 11px;
+    padding: 2px 7px;
+  }
+
+  .seg-btn {
+    font-size: 11px;
+    padding: 3px 7px;
+  }
+
+  .prompt-main-row {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .flag-badge {
+    font-size: 24px;
+  }
+
+  .prompt-target-text {
+    font-size: clamp(18px, 5.2vw, 24px);
+  }
+
+  .prompt-subtext {
+    font-size: 12px;
+  }
+
+  .prompt-actions {
+    gap: 5px;
+    margin-left: auto;
+  }
+
+  .prompt-actions .btn {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+
+  .feedback-toast {
+    font-size: 12px;
+    padding: 7px 12px;
+    gap: 7px;
+  }
+
+  /* Bottom typing dock: 16px prevents iOS Safari auto-zoom on input focus */
+  .bottom-dock {
+    width: calc(100vw - 20px);
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + var(--kb-offset, 0px));
+  }
+
+  .input-dock-card {
+    padding: 6px 8px 6px 12px;
+    gap: 7px;
+    border-radius: 14px;
+  }
+
+  .geo-input,
+  .editor-name-input,
+  .editor-search-input,
+  .paste-textarea {
+    font-size: 16px !important;
+  }
+
+  /* Globe zoom controls tucked neatly above bottom dock */
+  .globe-controls {
+    right: 10px;
+    bottom: calc(max(86px, env(safe-area-inset-bottom) + 74px) + var(--kb-offset, 0px));
+    gap: 5px;
+  }
+
+  .globe-ctrl-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  /* Bottom-sheet Explore Dossier & Round Summary leaving upper globe clearly visible */
+  .explore-card {
+    left: 10px;
+    right: 10px;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 46dvh;
+    padding: 14px 15px;
+    gap: 10px;
+    border-radius: 16px;
+  }
+
+  .explore-title {
+    font-size: 19px;
+  }
+
+  .explore-stats-grid {
+    gap: 8px 10px;
+    padding: 9px 0;
+  }
+
+  .explore-extract {
+    font-size: 12.5px;
+    -webkit-line-clamp: 4;
+  }
+
+  .summary-panel {
+    left: 10px;
+    right: 10px;
+    top: auto;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 62dvh;
+    padding: 16px;
+    gap: 12px;
+    overflow-y: auto;
+  }
+
+  .summary-title {
+    font-size: 20px;
+  }
+
+  .metric-value {
+    font-size: 17px;
+  }
+
+  /* Name All Progress Drawer as clean full-width sheet above bottom bar */
+  .blitz-drawer {
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+    top: auto;
+    bottom: calc(max(76px, env(safe-area-inset-bottom) + 68px) + var(--kb-offset, 0px));
+    height: auto;
+    max-height: 44dvh;
+  }
+
+  /* Full-screen friendly Practice Lists modal */
+  .modal-backdrop {
+    padding: 10px;
+    align-items: flex-end;
+  }
+
+  .lists-modal {
+    max-height: 88dvh;
+    border-radius: 18px;
+  }
+
+  .lists-modal-header {
+    padding: 13px 14px;
+  }
+
+  .lists-modal-title {
+    font-size: 18px;
+  }
+
+  .lists-modal-body {
+    padding: 12px 14px;
+    gap: 12px;
+  }
+
+  .picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-height: 36dvh;
+  }
+
+  .editor-footer {
+    gap: 6px;
+  }
+
+  .editor-footer .btn {
+    font-size: 12px;
+    padding: 6px 9px;
+  }
+}
+
+/* Hide hover tooltips on coarse touch pointers */
+@media (hover: none) and (pointer: coarse) {
+  .globe-tooltip {
+    display: none !important;
+  }
 }

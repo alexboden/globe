@@ -21,13 +21,22 @@ interface GlobeCanvasProps {
   theme: GlobeTheme;
   countryStates: Map<string, CountryState>;
   showMicrostateDots: boolean;
+  showLabels?: boolean;
   autoRotate?: boolean;
   onCountryClick?: (feature: GlobeFeature) => void;
   onHoverChange?: (event: GlobeHoverEvent) => void;
 }
 
 export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(function GlobeCanvas(
-  { theme, countryStates, showMicrostateDots, autoRotate = false, onCountryClick, onHoverChange },
+  {
+    theme,
+    countryStates,
+    showMicrostateDots,
+    showLabels = false,
+    autoRotate = false,
+    onCountryClick,
+    onHoverChange,
+  },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -65,6 +74,10 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
   useEffect(() => {
     engineRef.current?.setShowMicrostateDots(showMicrostateDots);
   }, [showMicrostateDots]);
+
+  useEffect(() => {
+    engineRef.current?.setShowLabels(showLabels);
+  }, [showLabels]);
 
   useEffect(() => {
     engineRef.current?.setAutoRotate(autoRotate);

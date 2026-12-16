@@ -113,11 +113,29 @@ export default function App() {
 
   // ==================== EXPLORE STATE ====================
   const [exploreEntity, setExploreEntity] = useState<ExploreEntity | null>(null);
+  const [exploreLabelsEnabled, setExploreLabelsEnabled] = useState(true);
 
   // Persist custom lists whenever they change
   useEffect(() => {
     saveCustomLists(customLists);
   }, [customLists]);
+
+  // Track mobile virtual keyboard height so the bottom typing dock floats smoothly above it
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const updateKbOffset = () => {
+      const kbHeight = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      document.documentElement.style.setProperty('--kb-offset', `${Math.round(kbHeight)}px`);
+    };
+    updateKbOffset();
+    vv.addEventListener('resize', updateKbOffset);
+    vv.addEventListener('scroll', updateKbOffset);
+    return () => {
+      vv.removeEventListener('resize', updateKbOffset);
+      vv.removeEventListener('scroll', updateKbOffset);
+    };
+  }, []);
 
   const pool = useMemo(
     () => getPoolForSelection(poolSelection, customLists),
@@ -940,6 +958,7 @@ export default function App() {
         theme={theme}
         countryStates={countryStates}
         showMicrostateDots={showMicrostateDots}
+        showLabels={mode === 'explore' && exploreLabelsEnabled}
         onCountryClick={handleGlobeCountryClick}
         onHoverChange={setHoverInfo}
       />
@@ -1114,6 +1133,9 @@ export default function App() {
           }}
           showMicrostateDots={showMicrostateDots}
           onToggleMicrostateDots={() => setShowMicrostateDots((v) => !v)}
+          showLabelsToggle={mode === 'explore'}
+          labelsEnabled={exploreLabelsEnabled}
+          onToggleLabels={() => setExploreLabelsEnabled((v) => !v)}
         />
 
         {/* Practice Lists Manager & Editor Modal */}
