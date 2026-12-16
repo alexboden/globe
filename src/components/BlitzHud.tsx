@@ -1,0 +1,356 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookmarkPlus,
+  CheckCircle2,
+  Clock,
+  Flag,
+  ListChecks,
+  Navigation,
+  RotateCcw,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { CONTINENTS, iso2ToFlag, type CountryMeta } from '../data/countries';
+import { formatTime, type BlitzDuration, type FeedbackMessage } from '../game/types';
+
+interface BlitzHudProps {
+  pool: CountryMeta[];
+  foundIds: Set<string>;
+  duration: BlitzDuration;
+  onDurationChange: (dur: BlitzDuration) => void;
+  elapsedSeconds: number;
+  finished: boolean;
+  autoPan: boolean;
+  onToggleAutoPan: () => void;
+  feedback: FeedbackMessage | null;
+  onInputChange: (value: string) => boolean;
+  onSubmitInput: (value: string) => boolean;
+  onGiveUp: () => void;
+  onReset: () => void;
+  onFlyToCountry: (countryId: string) => void;
+  onSaveAsList: (suggestedName: string, countryIds: string[]) => void;
+}
+
+const DURATION_OPTIONS: { label: string; value: BlitzDuration }[] = [
+  { label: 'No Limit', value: 0 },
+  { label: '3m', value: 180 },
+  { label: '5m', value: 300 },
+  { label: '10m', value: 600 },
+];
+
+export function BlitzHud({
+  pool,
+  foundIds,
+  duration,
+  onDurationChange,
+  elapsedSeconds,
+  finished,
+  autoPan,
+  onToggleAutoPan,
+  feedback,
+  onInputChange,
+  onSubmitInput,
+  onGiveUp,
+  onReset,
+  onFlyToCountry,
+  onSaveAsList,
+}: BlitzHudProps) {
+  const [inputValue, setInputValue] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [shake, setShake] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!finished) {
+      inputRef.current?.focus();
+    }
+  }, [finished, duration]);
+
+  // Open drawer automatically when finishing so user can inspect missed countries on the globe
+  useEffect(() => {
+    if (finished) setDrawerOpen(true);
+  }, [finished]);
+
+  const remainingSeconds = duration > 0 ? Math.max(0, duration - elapsedSeconds) : elapsedSeconds;
+  const isUrgent = duration > 0 && remainingSeconds <= 30 && !finished;
+  const pct = pool.length > 0 ? Math.round((foundIds.size / pool.length) * 100) : 0;
+
+  const grouped = useMemo(() => {
+    return CONTINENTS.map((cont) => {
+      const items = pool.filter((c) => c.continent === cont).sort((a, b) => a.name.localeCompare(b.name));
+      const found = items.filter((c) => foundIds.has(c.id));
+      const missed = items.filter((c) => !foundIds.has(c.id));
+      return { continent: cont, items, found, missed };
+    }).filter((g) => g.items.length > 0);
+  }, [pool, foundIds]);
+
+  return (
+    <>
+      {/* Top-center Blitz Status Bar */}
+      <div className="prompt-stack">
+        <div className="prompt-card glass-panel hud-interactive">
+          <div className="prompt-meta-row">
+            <span className="prompt-kicker">
+              <ListChecks size={13} /> {duration === 0 ? 'Name All Countries' : 'Timed World Blitz'}
+            </span>
+
+            <div className="stat-pills">
+              <div className="segmented-control" role="group" aria-label="Timer preset">
+                {DURATION_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`seg-btn ${duration === opt.value ? 'active' : ''}`}
+                    onClick={() => {
+                      setInputValue('');
+                      onDurationChange(opt.value);
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <span className={`stat-pill ${isUrgent ? 'urgent' : ''}`}>
+                <Clock size={12} /> {formatTime(remainingSeconds)}
+              </span>
+
+              <span className="stat-pill emerald">
+                {foundIds.size} / {pool.length} ({pct}%)
+              </span>
+            </div>
+          </div>
+
+          <div className="prompt-main-row" style={{ gap: 10 }}>
+            <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
+              {finished
+                ? `Finished! You named ${foundIds.size} of ${pool.length} countries. Click any country in the list to fly to it.`
+                : 'Type any country below — exact matches highlight instantly on the 3D globe!'}
+            </div>
+
+            <div className="prompt-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={onToggleAutoPan}
+                title="Automatically rotate globe to each country you name"
+                style={{
+                  borderColor: autoPan ? 'rgba(245, 166, 35, 0.45)' : undefined,
+                  color: autoPan ? '#fde3b4' : undefined,
+                }}
+              >
+                <Navigation size={14} />
+                <span>Auto-pan</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDrawerOpen((o) => !o)}
+              >
+                <ListChecks size={14} />
+                <span>Progress</span>
+              </button>
+
+              {!finished ? (
+                <button
+                  type="button"
+                  className="btn btn-danger-soft"
+                  onClick={onGiveUp}
+                  disabled={foundIds.size === 0 && elapsedSeconds === 0}
+                >
+                  <Flag size={14} />
+                  <span>Give Up</span>
+                </button>
+              ) : (
+                <>
+                  {pool.length - foundIds.size > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() =>
+                        onSaveAsList(
+                          `Missed in Name All (${pool.length - foundIds.size})`,
+                          pool.filter((c) => !foundIds.has(c.id)).map((c) => c.id),
+                        )
+                      }
+                      title="Save missed countries as a reusable Practice List"
+                    >
+                      <BookmarkPlus size={14} />
+                      <span>Practice Missed</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      setInputValue('');
+                      onReset();
+                    }}
+                  >
+                    <RotateCcw size={14} />
+                    <span>Restart</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="thin-progress-track">
+            <div className="thin-progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+
+        {feedback && (
+          <div key={feedback.id} className={`feedback-toast glass-panel ${feedback.tone}`}>
+            {feedback.tone === 'correct' && <CheckCircle2 size={16} />}
+            {feedback.tone === 'wrong' && <XCircle size={16} />}
+            <span>{feedback.title}</span>
+            {feedback.subtitle && <span className="feedback-sub">— {feedback.subtitle}</span>}
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Continent Progress Drawer */}
+      {drawerOpen && (
+        <aside className="blitz-drawer glass-panel hud-interactive" aria-label="Continent progress">
+          <div className="drawer-header">
+            <span className="drawer-title">
+              Countries ({foundIds.size}/{pool.length})
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: 4 }}
+              onClick={() => setDrawerOpen(false)}
+              aria-label="Close progress drawer"
+            >
+              <X size={15} />
+            </button>
+          </div>
+          <div className="drawer-body">
+            {grouped.map((g) => {
+              const gPct = g.items.length > 0 ? (g.found.length / g.items.length) * 100 : 0;
+              return (
+                <div key={g.continent} className="continent-group">
+                  <div className="continent-row">
+                    <span>{g.continent}</span>
+                    <span className="continent-count">
+                      {g.found.length}/{g.items.length}
+                    </span>
+                  </div>
+                  <div className="thin-progress-track">
+                    <div className="thin-progress-fill" style={{ width: `${gPct}%` }} />
+                  </div>
+                  {(g.found.length > 0 || (finished && g.missed.length > 0)) && (
+                    <div className="country-chip-grid">
+                      {g.found.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className="country-chip"
+                          onClick={() => onFlyToCountry(c.id)}
+                          title={`${c.name} — Capital: ${c.capital}`}
+                        >
+                          {iso2ToFlag(c.iso2)} {c.name}
+                        </button>
+                      ))}
+                      {finished &&
+                        g.missed.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            className="country-chip missed"
+                            onClick={() => onFlyToCountry(c.id)}
+                            title={`Missed: ${c.name} — Capital: ${c.capital}`}
+                          >
+                            {iso2ToFlag(c.iso2)} {c.name}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {(foundIds.size > 0 || (finished && pool.length - foundIds.size > 0)) && (
+            <div className="drawer-footer">
+              {pool.length - foundIds.size > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-danger-soft"
+                  style={{ flex: 1, fontSize: 11.5, padding: '6px 8px' }}
+                  onClick={() =>
+                    onSaveAsList(
+                      `Unfound (${pool.length - foundIds.size})`,
+                      pool.filter((c) => !foundIds.has(c.id)).map((c) => c.id),
+                    )
+                  }
+                >
+                  <BookmarkPlus size={12} />
+                  <span>{finished ? 'Save Missed' : 'Save Remaining'} ({pool.length - foundIds.size})</span>
+                </button>
+              )}
+              {foundIds.size > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1, fontSize: 11.5, padding: '6px 8px' }}
+                  onClick={() =>
+                    onSaveAsList(`Found (${foundIds.size})`, [...foundIds])
+                  }
+                >
+                  <BookmarkPlus size={12} />
+                  <span>Save Found ({foundIds.size})</span>
+                </button>
+              )}
+            </div>
+          )}
+        </aside>
+      )}
+
+      {/* Bottom Floating Instant-Match Input Bar */}
+      {!finished && (
+        <div className="bottom-dock hud-interactive">
+          <form
+            className={`input-dock-card glass-panel ${shake ? 'shake' : ''}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!inputValue.trim()) return;
+              const matched = onSubmitInput(inputValue);
+              if (matched) {
+                setInputValue('');
+              } else {
+                setShake(true);
+                setTimeout(() => setShake(false), 320);
+                inputRef.current?.select();
+              }
+            }}
+          >
+            <input
+              ref={inputRef}
+              type="text"
+              className="geo-input"
+              value={inputValue}
+              onChange={(e) => {
+                const next = e.target.value;
+                const autoMatched = onInputChange(next);
+                if (autoMatched) {
+                  setInputValue('');
+                } else {
+                  setInputValue(next);
+                }
+              }}
+              placeholder="Type a country name (auto-matches as you type)..."
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button type="submit" className="btn btn-emerald">
+              Enter
+            </button>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}

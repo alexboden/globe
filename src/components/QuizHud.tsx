@@ -1,0 +1,510 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Crosshair,
+  Eye,
+  Flame,
+  Lightbulb,
+  LocateFixed,
+  RotateCcw,
+  SkipForward,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
+import { iso2ToFlag, normalizeGeoText, type CountryMeta } from '../data/countries';
+import type {
+  CapitalsSubMode,
+  FeedbackMessage,
+  GameMode,
+  RoundLength,
+} from '../game/types';
+
+interface QuizHudProps {
+  mode: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals'>;
+  capitalsSubMode: CapitalsSubMode;
+  onCapitalsSubModeChange: (sub: CapitalsSubMode) => void;
+  roundLength: RoundLength;
+  onRoundLengthChange: (len: RoundLength) => void;
+  currentTarget: CountryMeta | null;
+  questionIndex: number;
+  totalQuestions: number;
+  score: number;
+  streak: number;
+  attemptsUsed: number;
+  maxAttempts: number;
+  hintLevel: number;
+  awaitingNext: boolean;
+  wasCorrect: boolean | null;
+  feedback: FeedbackMessage | null;
+  pool: CountryMeta[];
+  onSubmitText: (value: string) => boolean;
+  onRequestHint: () => void;
+  onRevealOrSkip: () => void;
+  onNextQuestion: () => void;
+  onRecenter: () => void;
+  onRestart: () => void;
+}
+
+export function QuizHud({
+  mode,
+  capitalsSubMode,
+  onCapitalsSubModeChange,
+  roundLength,
+  onRoundLengthChange,
+  currentTarget,
+  questionIndex,
+  totalQuestions,
+  score,
+  streak,
+  attemptsUsed,
+  maxAttempts,
+  hintLevel,
+  awaitingNext,
+  wasCorrect,
+  feedback,
+  pool,
+  onSubmitText,
+  onRequestHint,
+  onRevealOrSkip,
+  onNextQuestion,
+  onRecenter,
+  onRestart,
+}: QuizHudProps) {
+  const [inputValue, setInputValue] = useState('');
+  const [shake, setShake] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [selectedSugIdx, setSelectedSugIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const isTypingMode =
+    mode === 'identify' || (mode === 'capitals' && capitalsSubMode === 'name-capital');
+  const isGlobeClickMode = !isTypingMode;
+
+  // Reset input & focus on new question
+  useEffect(() => {
+    setInputValue('');
+    setSelectedSugIdx(0);
+    if (isTypingMode && !awaitingNext) {
+      setTimeout(() => inputRef.current?.focus(), 30);
+    }
+  }, [questionIndex, mode, capitalsSubMode, isTypingMode, awaitingNext]);
+
+  // Allow pressing Enter to advance when awaiting next question
+  useEffect(() => {
+    if (!awaitingNext) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        onNextQuestion();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [awaitingNext, onNextQuestion]);
+
+  const suggestions = useMemo(() => {
+    if (!showSuggestions || !isTypingMode || awaitingNext) return [];
+    const norm = normalizeGeoText(inputValue);
+    if (norm.length < 1) return [];
+    const list: { label: string; sub: string }[] = [];
+    const seen = new Set<string>();
+    for (const c of pool) {
+      const label = mode === 'capitals' ? c.capital : c.name;
+      const key = normalizeGeoText(label);
+      if (seen.has(key)) continue;
+      if (key.includes(norm) || (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm))) {
+        seen.add(key);
+        list.push({
+          label,
+          sub: mode === 'capitals' ? c.continent : c.continent,
+        });
+      }
+      if (list.length >= 6) break;
+    }
+    return list;
+  }, [showSuggestions, isTypingMode, awaitingNext, inputValue, pool, mode]);
+
+  const handleSubmit = (valueToTest?: string) => {
+    if (awaitingNext) {
+      onNextQuestion();
+      return;
+    }
+    const raw = (valueToTest ?? inputValue).trim();
+    if (!raw) return;
+    const ok = onSubmitText(raw);
+    if (ok) {
+      setInputValue('');
+    } else {
+      setShake(true);
+      setTimeout(() => setShake(false), 340);
+      inputRef.current?.select();
+    }
+  };
+
+  if (!currentTarget) return null;
+
+  const progressPct = totalQuestions > 0 ? Math.min(100, ((questionIndex + (awaitingNext ? 1 : 0)) / totalQuestions) * 100) : 0;
+
+  // Build progressive hint pills
+  const hints: string[] = [];
+  if (hintLevel >= 1) {
+    if (mode === 'pinpoint') {
+      hints.push(`Region: ${currentTarget.subregion} (${currentTarget.continent})`);
+    } else if (mode === 'identify') {
+      hints.push(`Region: ${currentTarget.subregion}`);
+    } else if (mode === 'capitals' && capitalsSubMode === 'name-capital') {
+      hints.push(`Starts with "${currentTarget.capital[0]}" (${currentTarget.capital.length} chars)`);
+    } else {
+      hints.push(`Region: ${currentTarget.subregion} (${currentTarget.continent})`);
+    }
+  }
+  if (hintLevel >= 2) {
+    if (mode === 'pinpoint') {
+      hints.push(`Capital: ${currentTarget.capital}`);
+    } else if (mode === 'identify') {
+      hints.push(`Capital: ${currentTarget.capital}`);
+      hints.push(`Starts with "${currentTarget.name[0]}"`);
+    } else if (mode === 'capitals' && capitalsSubMode === 'name-capital') {
+      const reveal = currentTarget.capital
+        .split(' ')
+        .map((w) => (w.length <= 2 ? w : `${w.slice(0, 2)}${'•'.repeat(Math.max(1, w.length - 2))}`))
+        .join(' ');
+      hints.push(`Pattern: ${reveal}`);
+    } else {
+      hints.push(`Country: ${currentTarget.name}`);
+    }
+  }
+
+  return (
+    <>
+      <div className="prompt-stack">
+        <div className="prompt-card glass-panel hud-interactive">
+          {/* Top metadata row */}
+          <div className="prompt-meta-row">
+            <span className="prompt-kicker">
+              {mode === 'pinpoint' && (
+                <>
+                  <Crosshair size={13} /> Pinpoint on the Globe
+                </>
+              )}
+              {mode === 'identify' && (
+                <>
+                  <Eye size={13} /> Identify Highlighted Country
+                </>
+              )}
+              {mode === 'capitals' && capitalsSubMode === 'name-capital' && (
+                <>
+                  <Sparkles size={13} /> Name the Capital City
+                </>
+              )}
+              {mode === 'capitals' && capitalsSubMode === 'find-globe' && (
+                <>
+                  <Crosshair size={13} /> Pinpoint Capital on Globe
+                </>
+              )}
+            </span>
+
+            <div className="stat-pills">
+              {mode === 'capitals' && (
+                <div className="segmented-control" role="group" aria-label="Capitals sub-mode">
+                  <button
+                    type="button"
+                    className={`seg-btn ${capitalsSubMode === 'name-capital' ? 'active' : ''}`}
+                    onClick={() => onCapitalsSubModeChange('name-capital')}
+                  >
+                    Type Capital
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${capitalsSubMode === 'find-globe' ? 'active' : ''}`}
+                    onClick={() => onCapitalsSubModeChange('find-globe')}
+                  >
+                    Click Globe
+                  </button>
+                </div>
+              )}
+
+              <div className="segmented-control" role="group" aria-label="Round length">
+                {([10, 20, 'all'] as RoundLength[]).map((len) => (
+                  <button
+                    key={String(len)}
+                    type="button"
+                    className={`seg-btn ${roundLength === len ? 'active' : ''}`}
+                    onClick={() => onRoundLengthChange(len)}
+                  >
+                    {len === 'all' ? 'All' : len}
+                  </button>
+                ))}
+              </div>
+
+              <span className="stat-pill">
+                {questionIndex + 1}/{totalQuestions}
+              </span>
+              <span className="stat-pill emerald">{score} pts</span>
+              {streak >= 2 && (
+                <span className="stat-pill streak">
+                  <Flame size={12} /> {streak}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Main target heading row */}
+          <div className="prompt-main-row">
+            <div className="prompt-target-wrap">
+              {(mode === 'pinpoint' || (mode === 'capitals' && capitalsSubMode === 'name-capital') || awaitingNext) && (
+                <span className="flag-badge" aria-hidden="true">
+                  {iso2ToFlag(currentTarget.iso2)}
+                </span>
+              )}
+
+              <div>
+                {mode === 'pinpoint' && (
+                  <>
+                    <h1 className="prompt-target-text">{currentTarget.name}</h1>
+                    <div className="prompt-subtext">
+                      Click this country on the 3D globe
+                      {!awaitingNext && (
+                        <>
+                          {' · '}
+                          <span className="strike-dots" title={`${maxAttempts - attemptsUsed} attempts left`}>
+                            {Array.from({ length: maxAttempts }).map((_, i) => (
+                              <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
+                            ))}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {mode === 'identify' && (
+                  <>
+                    <h1 className="prompt-target-text">
+                      {awaitingNext ? currentTarget.name : 'Which country is highlighted?'}
+                    </h1>
+                    <div className="prompt-subtext">
+                      {awaitingNext
+                        ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
+                        : 'Drag to inspect neighbors or zoom in for borders'}
+                    </div>
+                  </>
+                )}
+
+                {mode === 'capitals' && capitalsSubMode === 'name-capital' && (
+                  <>
+                    <h1 className="prompt-target-text">{currentTarget.name}</h1>
+                    <div className="prompt-subtext">
+                      {awaitingNext
+                        ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
+                        : `Type the capital city of ${currentTarget.name}`}
+                    </div>
+                  </>
+                )}
+
+                {mode === 'capitals' && capitalsSubMode === 'find-globe' && (
+                  <>
+                    <h1 className="prompt-target-text">{currentTarget.capital}</h1>
+                    <div className="prompt-subtext">
+                      {awaitingNext
+                        ? `Capital of ${currentTarget.name} · ${currentTarget.subregion}`
+                        : (
+                          <>
+                            Find the country with this capital on the globe{' · '}
+                            <span className="strike-dots">
+                              {Array.from({ length: maxAttempts }).map((_, i) => (
+                                <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
+                              ))}
+                            </span>
+                          </>
+                        )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="prompt-actions">
+              {!isGlobeClickMode && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={onRecenter}
+                  title="Re-center camera on target country"
+                >
+                  <LocateFixed size={15} />
+                </button>
+              )}
+
+              {!awaitingNext ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={onRequestHint}
+                    disabled={hintLevel >= 2}
+                    title="Get a hint"
+                  >
+                    <Lightbulb size={15} />
+                    <span>Hint</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={onRevealOrSkip}
+                    title="Reveal answer and continue"
+                  >
+                    <SkipForward size={15} />
+                    <span>Reveal</span>
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="btn btn-primary" onClick={onNextQuestion}>
+                  <span>{questionIndex + 1 >= totalQuestions ? 'View Results' : 'Next'}</span>
+                  <ArrowRight size={15} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={onRestart}
+                title="Restart round"
+                aria-label="Restart round"
+                style={{ padding: '7px 9px' }}
+              >
+                <RotateCcw size={14} />
+              </button>
+            </div>
+          </div>
+
+          {/* Progressive hints */}
+          {hints.length > 0 && !awaitingNext && (
+            <div className="hint-strip">
+              {hints.map((h, idx) => (
+                <span key={idx} className="hint-tag">
+                  <Lightbulb size={12} /> {h}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Progress bar */}
+          <div className="thin-progress-track">
+            <div className="thin-progress-fill" style={{ width: `${progressPct}%` }} />
+          </div>
+        </div>
+
+        {/* Transient feedback toast */}
+        {feedback && (
+          <div
+            key={feedback.id}
+            className={`feedback-toast glass-panel ${feedback.tone}`}
+            role="status"
+            aria-live="polite"
+          >
+            {feedback.tone === 'correct' && <CheckCircle2 size={16} />}
+            {feedback.tone === 'wrong' && <XCircle size={16} />}
+            <span>{feedback.title}</span>
+            {feedback.subtitle && <span className="feedback-sub">— {feedback.subtitle}</span>}
+          </div>
+        )}
+      </div>
+
+      {/* Floating Bottom Input Bar for Identify & Name Capital modes */}
+      {isTypingMode && (
+        <div className="bottom-dock hud-interactive">
+          {suggestions.length > 0 && (
+            <div className="suggestions-list glass-panel" role="listbox">
+              {suggestions.map((sug, idx) => (
+                <button
+                  key={sug.label}
+                  type="button"
+                  className={`suggestion-item ${idx === selectedSugIdx ? 'highlighted' : ''}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSubmit(sug.label);
+                  }}
+                >
+                  <span>{sug.label}</span>
+                  <span className="suggestion-sub">{sug.sub}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <form
+            className={`input-dock-card glass-panel ${shake ? 'shake' : ''}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (suggestions.length > 0 && selectedSugIdx < suggestions.length) {
+                handleSubmit(suggestions[selectedSugIdx].label);
+              } else {
+                handleSubmit();
+              }
+            }}
+          >
+            <input
+              ref={inputRef}
+              type="text"
+              className="geo-input"
+              value={inputValue}
+              disabled={awaitingNext}
+              onChange={(e) => {
+                setInputValue(e.target.value);
+                setSelectedSugIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (suggestions.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setSelectedSugIdx((i) => (i + 1) % suggestions.length);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setSelectedSugIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                  }
+                }
+              }}
+              placeholder={
+                awaitingNext
+                  ? wasCorrect
+                    ? 'Press Enter for next country...'
+                    : 'Revealed — press Enter to continue...'
+                  : mode === 'capitals'
+                    ? `Type the capital of ${currentTarget.name}...`
+                    : 'Type the country name...'
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+
+            <button
+              type="button"
+              className={`btn btn-ghost`}
+              style={{
+                fontSize: 11.5,
+                padding: '5px 9px',
+                color: showSuggestions ? 'var(--accent-gold)' : 'var(--text-muted)',
+              }}
+              onClick={() => setShowSuggestions((s) => !s)}
+              title="Toggle autocomplete suggestions"
+            >
+              Auto {showSuggestions ? 'ON' : 'OFF'}
+            </button>
+
+            {awaitingNext ? (
+              <button type="button" className="btn btn-primary" onClick={onNextQuestion}>
+                Next <ArrowRight size={15} />
+              </button>
+            ) : (
+              <button type="submit" className="btn btn-primary">
+                Check
+              </button>
+            )}
+          </form>
+        </div>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,618 @@
+import { useMemo, useState } from 'react';
+import {
+  BookmarkPlus,
+  Check,
+  ClipboardPaste,
+  Copy,
+  Crosshair,
+  Eye,
+  Landmark,
+  ListChecks,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  CONTINENTS,
+  COUNTRIES,
+  COUNTRY_BY_ID,
+  iso2ToFlag,
+  normalizeGeoText,
+  type Continent,
+} from '../data/countries';
+import {
+  createCustomList,
+  getStarterPresets,
+  parseCountryNamesToIds,
+  type CustomList,
+} from '../game/customLists';
+import type { GameMode, PoolSelection } from '../game/types';
+import { getWorldGeoDataset } from '../globe/geoData';
+
+export interface SessionSnapshot {
+  label: string;
+  countryIds: string[];
+  suggestedName: string;
+}
+
+interface ListsModalProps {
+  lists: CustomList[];
+  activeSelection: PoolSelection;
+  sessionSnapshots: SessionSnapshot[];
+  initialDraft?: { name: string; countryIds: string[] } | null;
+  onClose: () => void;
+  onSaveList: (list: CustomList) => void;
+  onDeleteList: (listId: string) => void;
+  onPracticeList: (
+    listId: string,
+    targetMode?: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals' | 'blitz'>,
+    savedList?: CustomList,
+  ) => void;
+}
+
+export function ListsModal({
+  lists,
+  activeSelection,
+  sessionSnapshots,
+  initialDraft,
+  onClose,
+  onSaveList,
+  onDeleteList,
+  onPracticeList,
+}: ListsModalProps) {
+  const dataset = useMemo(() => getWorldGeoDataset(), []);
+  const presets = useMemo(() => getStarterPresets(dataset), [dataset]);
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [isCreating, setIsCreating] = useState<boolean>(Boolean(initialDraft));
+  const [draftName, setDraftName] = useState<string>(initialDraft?.name ?? '');
+  const [draftIds, setDraftIds] = useState<Set<string>>(
+    () => new Set(initialDraft?.countryIds ?? []),
+  );
+
+  // Picker controls
+  const [search, setSearch] = useState('');
+  const [continentTab, setContinentTab] = useState<'All' | Continent>('All');
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
+
+  const isEditorOpen = isCreating || editingId !== null;
+
+  const startNewList = (name = '', ids: string[] = []) => {
+    setEditingId(null);
+    setIsCreating(true);
+    setDraftName(name);
+    setDraftIds(new Set(ids));
+    setSearch('');
+    setContinentTab('All');
+    setShowPasteBox(false);
+    setPasteFeedback(null);
+  };
+
+  const startEditingList = (list: CustomList) => {
+    setEditingId(list.id);
+    setIsCreating(false);
+    setDraftName(list.name);
+    setDraftIds(new Set(list.countryIds));
+    setSearch('');
+    setContinentTab('All');
+    setShowPasteBox(false);
+    setPasteFeedback(null);
+  };
+
+  const toggleCountryId = (id: string) => {
+    setDraftIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const filteredCountries = useMemo(() => {
+    const norm = normalizeGeoText(search);
+    return COUNTRIES.filter((c) => {
+      if (continentTab !== 'All' && c.continent !== continentTab) return false;
+      if (!norm) return true;
+      return (
+        normalizeGeoText(c.name).includes(norm) ||
+        normalizeGeoText(c.capital).includes(norm) ||
+        normalizeGeoText(c.subregion).includes(norm) ||
+        (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm))
+      );
+    }).sort((a, b) => a.name.localeCompare(b.name));
+  }, [search, continentTab]);
+
+  const handleApplyPaste = () => {
+    const { matchedIds, unmatched } = parseCountryNamesToIds(pasteText);
+    if (matchedIds.length > 0) {
+      setDraftIds((prev) => {
+        const next = new Set(prev);
+        matchedIds.forEach((id) => next.add(id));
+        return next;
+      });
+    }
+    if (unmatched.length > 0) {
+      setPasteFeedback(
+        `Added ${matchedIds.length} countries. Unrecognized: ${unmatched.slice(0, 5).join(', ')}${unmatched.length > 5 ? '…' : ''}`,
+      );
+    } else if (matchedIds.length > 0) {
+      setPasteFeedback(`Added ${matchedIds.length} countries!`);
+      setPasteText('');
+    } else {
+      setPasteFeedback('No matching countries found.');
+    }
+  };
+
+  const handleSave = (
+    andPracticeMode?: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals' | 'blitz'>,
+  ) => {
+    const ids = [...draftIds];
+    if (ids.length === 0) return;
+
+    const existing = editingId ? lists.find((l) => l.id === editingId) : undefined;
+    const saved: CustomList = existing
+      ? {
+          ...existing,
+          name: draftName.trim() || existing.name,
+          countryIds: ids,
+          updatedAt: Date.now(),
+        }
+      : createCustomList(draftName.trim() || `Practice Set (${ids.length})`, ids);
+
+    onSaveList(saved);
+    setEditingId(null);
+    setIsCreating(false);
+
+    if (andPracticeMode) {
+      onPracticeList(saved.id, andPracticeMode, saved);
+      onClose();
+    }
+  };
+
+  const activeListId = activeSelection.startsWith('list:') ? activeSelection.slice(5) : null;
+
+  return (
+    <div
+      className="modal-backdrop hud-interactive"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Practice Lists"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="lists-modal glass-panel">
+        {/* Modal Header */}
+        <div className="lists-modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div className="brand-mark" style={{ width: 32, height: 32 }}>
+              <BookmarkPlus size={16} />
+            </div>
+            <div>
+              <h2 className="lists-modal-title">
+                {isEditorOpen ? (editingId ? 'Edit Practice List' : 'Create Practice List') : 'Practice Lists'}
+              </h2>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                {isEditorOpen
+                  ? 'Pick countries to practice across Pinpoint, Identify, Capitals, or Name All'
+                  : 'Use any saved list as your active country pool in any game mode'}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {!isEditorOpen && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => startNewList('', [])}
+              >
+                <Plus size={15} />
+                <span>New List</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: 6 }}
+              onClick={onClose}
+              aria-label="Close Practice Lists"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Body: either Saved Lists Overview OR List Editor */}
+        {!isEditorOpen ? (
+          <div className="lists-modal-body">
+            {/* Capture from current game session */}
+            {sessionSnapshots.length > 0 && (
+              <div className="lists-section">
+                <div className="lists-section-label">
+                  <Sparkles size={13} color="var(--accent-gold)" /> Capture from current mode
+                </div>
+                <div className="snapshot-grid">
+                  {sessionSnapshots.map((snap) => (
+                    <button
+                      key={snap.label}
+                      type="button"
+                      className="snapshot-card"
+                      onClick={() => startNewList(snap.suggestedName, snap.countryIds)}
+                    >
+                      <span className="snapshot-title">{snap.label}</span>
+                      <span className="snapshot-meta">
+                        {snap.countryIds.length} countries → Save &amp; practice
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Saved custom lists */}
+            <div className="lists-section">
+              <div className="lists-section-label">
+                Saved Lists ({lists.length})
+              </div>
+
+              {lists.length === 0 ? (
+                <div className="lists-empty">
+                  <p style={{ margin: '0 0 10px' }}>
+                    No custom practice lists yet. Build one from scratch, capture missed countries from any round, or start from a preset below.
+                  </p>
+                  <div className="preset-pill-row">
+                    {presets.slice(0, 6).map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        className="btn"
+                        style={{ fontSize: 12, padding: '5px 10px' }}
+                        onClick={() => startNewList(p.label, p.countryIds)}
+                      >
+                        <Plus size={12} /> {p.label} ({p.countryIds.length})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="saved-lists-stack">
+                  {lists.map((list) => {
+                    const isActive = activeListId === list.id;
+                    const previewFlags = list.countryIds
+                      .slice(0, 8)
+                      .map((id) => COUNTRY_BY_ID[id])
+                      .filter(Boolean)
+                      .map((c) => iso2ToFlag(c.iso2))
+                      .join(' ');
+                    return (
+                      <div
+                        key={list.id}
+                        className={`saved-list-card ${isActive ? 'active' : ''}`}
+                      >
+                        <div className="saved-list-top">
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <strong style={{ fontSize: 15 }}>{list.name}</strong>
+                              <span className="stat-pill">{list.countryIds.length} countries</span>
+                              {isActive && <span className="stat-pill emerald">Active</span>}
+                            </div>
+                            <div style={{ fontSize: 14, marginTop: 4, opacity: 0.9 }}>
+                              {previewFlags}
+                              {list.countryIds.length > 8 && (
+                                <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginLeft: 6 }}>
+                                  +{list.countryIds.length - 8} more
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              style={{ padding: 6 }}
+                              onClick={() => startEditingList(list)}
+                              title="Edit list"
+                            >
+                              <Pencil size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              style={{ padding: 6 }}
+                              onClick={() => startNewList(`${list.name} (Copy)`, list.countryIds)}
+                              title="Duplicate list"
+                            >
+                              <Copy size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              style={{ padding: 6, color: '#fca5a5' }}
+                              onClick={() => onDeleteList(list.id)}
+                              title="Delete list"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="saved-list-modes">
+                          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginRight: 4 }}>
+                            Practice in:
+                          </span>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ fontSize: 12, padding: '5px 10px' }}
+                            onClick={() => {
+                              onPracticeList(list.id, 'pinpoint');
+                              onClose();
+                            }}
+                          >
+                            <Crosshair size={13} /> Pinpoint
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ fontSize: 12, padding: '5px 10px' }}
+                            onClick={() => {
+                              onPracticeList(list.id, 'identify');
+                              onClose();
+                            }}
+                          >
+                            <Eye size={13} /> Identify
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ fontSize: 12, padding: '5px 10px' }}
+                            onClick={() => {
+                              onPracticeList(list.id, 'capitals');
+                              onClose();
+                            }}
+                          >
+                            <Landmark size={13} /> Capitals
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ fontSize: 12, padding: '5px 10px' }}
+                            onClick={() => {
+                              onPracticeList(list.id, 'blitz');
+                              onClose();
+                            }}
+                          >
+                            <ListChecks size={13} /> Name All
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Starter Presets for quick list creation */}
+            {lists.length > 0 && (
+              <div className="lists-section">
+                <div className="lists-section-label">Quick Starter Presets</div>
+                <div className="preset-pill-row">
+                  {presets.map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      className="btn"
+                      style={{ fontSize: 12, padding: '5px 10px' }}
+                      onClick={() => startNewList(p.label, p.countryIds)}
+                    >
+                      <Plus size={12} /> {p.label} ({p.countryIds.length})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* ==================== LIST EDITOR ==================== */
+          <div className="lists-modal-body">
+            <div className="editor-top-row">
+              <input
+                type="text"
+                className="editor-name-input"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder="List name (e.g. Hard African Capitals, Balkans, Missed Set)..."
+                autoFocus
+              />
+              <span className="stat-pill emerald" style={{ flexShrink: 0 }}>
+                {draftIds.size} selected
+              </span>
+            </div>
+
+            {/* Search, continent filter, paste & preset helpers */}
+            <div className="editor-toolbar">
+              <div className="editor-search-wrap">
+                <Search size={14} color="var(--text-muted)" />
+                <input
+                  type="text"
+                  className="editor-search-input"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter countries or capitals..."
+                />
+                {search && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ padding: 3 }}
+                    onClick={() => setSearch('')}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="btn"
+                style={{ fontSize: 12, padding: '6px 10px' }}
+                onClick={() => setShowPasteBox((v) => !v)}
+              >
+                <ClipboardPaste size={13} /> Paste Names
+              </button>
+
+              <button
+                type="button"
+                className="btn"
+                style={{ fontSize: 12, padding: '6px 10px' }}
+                onClick={() => {
+                  setDraftIds((prev) => {
+                    const next = new Set(prev);
+                    filteredCountries.forEach((c) => next.add(c.id));
+                    return next;
+                  });
+                }}
+              >
+                Add Shown ({filteredCountries.length})
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ fontSize: 12, padding: '6px 10px' }}
+                onClick={() => setDraftIds(new Set())}
+                disabled={draftIds.size === 0}
+              >
+                Clear
+              </button>
+            </div>
+
+            {showPasteBox && (
+              <div className="paste-box-panel">
+                <textarea
+                  className="paste-textarea"
+                  rows={2}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder="Paste country names separated by commas or new lines (e.g. Croatia, Slovenia, Bosnia, Serbia)..."
+                />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {pasteFeedback ?? 'Aliases & minor typos are matched automatically'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-emerald"
+                    style={{ fontSize: 12, padding: '5px 12px' }}
+                    onClick={handleApplyPaste}
+                  >
+                    Add Countries
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Continent filter pills */}
+            <div className="editor-continent-tabs">
+              {(['All', ...CONTINENTS] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  className={`seg-btn ${continentTab === tab ? 'active' : ''}`}
+                  onClick={() => setContinentTab(tab)}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+
+            {/* Country picker grid */}
+            <div className="picker-grid">
+              {filteredCountries.map((c) => {
+                const checked = draftIds.has(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`picker-item ${checked ? 'selected' : ''}`}
+                    onClick={() => toggleCountryId(c.id)}
+                  >
+                    <span className="picker-check">
+                      {checked && <Check size={11} strokeWidth={3} />}
+                    </span>
+                    <span style={{ fontSize: 15 }}>{iso2ToFlag(c.iso2)}</span>
+                    <span className="picker-name">{c.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Editor footer */}
+            <div className="editor-footer">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setEditingId(null);
+                  setIsCreating(false);
+                }}
+              >
+                Back
+              </button>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={draftIds.size === 0}
+                  onClick={() => handleSave()}
+                >
+                  Save Only
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={draftIds.size === 0}
+                  onClick={() => handleSave('pinpoint')}
+                >
+                  <Crosshair size={13} /> Pinpoint
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-emerald"
+                  disabled={draftIds.size === 0}
+                  onClick={() => handleSave('identify')}
+                >
+                  <Eye size={13} /> Identify
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={draftIds.size === 0}
+                  onClick={() => handleSave('capitals')}
+                >
+                  <Landmark size={13} /> Capitals
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={draftIds.size === 0}
+                  onClick={() => handleSave('blitz')}
+                >
+                  <ListChecks size={13} /> Name All
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

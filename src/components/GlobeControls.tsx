@@ -1,0 +1,65 @@
+import { CircleDot, Compass, Minus, Plus } from 'lucide-react';
+
+interface GlobeControlsProps {
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onResetView: () => void;
+  showMicrostateDots: boolean;
+  onToggleMicrostateDots: () => void;
+}
+
+export function GlobeControls({
+  onZoomIn,
+  onZoomOut,
+  onResetView,
+  showMicrostateDots,
+  onToggleMicrostateDots,
+}: GlobeControlsProps) {
+  return (
+    <div className="globe-controls hud-interactive">
+      <div className="globe-control-stack glass-panel">
+        <button
+          type="button"
+          className="globe-ctrl-btn"
+          onClick={onZoomIn}
+          title="Zoom in"
+          aria-label="Zoom in"
+        >
+          <Plus size={18} />
+        </button>
+        <button
+          type="button"
+          className="globe-ctrl-btn"
+          onClick={onZoomOut}
+          title="Zoom out"
+          aria-label="Zoom out"
+        >
+          <Minus size={18} />
+        </button>
+        <button
+          type="button"
+          className="globe-ctrl-btn"
+          onClick={onResetView}
+          title="Reset camera view"
+          aria-label="Reset camera view"
+        >
+          <Compass size={17} />
+        </button>
+      </div>
+
+      <button
+        type="button"
+        className={`icon-btn glass-panel ${showMicrostateDots ? 'active' : ''}`}
+        onClick={onToggleMicrostateDots}
+        title={
+          showMicrostateDots
+            ? 'Hide microstate locator rings'
+            : 'Show microstate locator rings (helps spot tiny islands & city-states)'
+        }
+        aria-label="Toggle microstate rings"
+      >
+        <CircleDot size={17} />
+      </button>
+    </div>
+  );
+}
