@@ -537,6 +537,9 @@ export default function App() {
 
     if (mode === 'pinpoint' || mode === 'identify' || mode === 'capitals') {
       const missedIds = results.filter((r) => !r.correct).map((r) => r.country.id);
+      const notFirstTryIds = results
+        .filter((r) => !r.correct || r.attempts > 1)
+        .map((r) => r.country.id);
       const solvedIds = results.filter((r) => r.correct).map((r) => r.country.id);
       const roundIds = queue.map((c) => c.id);
 
@@ -545,6 +548,13 @@ export default function App() {
           label: 'Missed this round',
           countryIds: missedIds,
           suggestedName: `Missed (${selectionLabel})`,
+        });
+      }
+      if (notFirstTryIds.length > missedIds.length) {
+        snaps.push({
+          label: 'Missed 1st try this round',
+          countryIds: notFirstTryIds,
+          suggestedName: `Missed 1st Try (${selectionLabel})`,
         });
       }
       if (roundIds.length > 0) {
@@ -1055,10 +1065,6 @@ export default function App() {
     return null;
   }, [hoverInfo.feature, mode, blitzFoundIds, blitzFinished, results]);
 
-  const missedQuizCountries = useMemo(
-    () => results.filter((r) => !r.correct).map((r) => r.country),
-    [results],
-  );
   const correctQuizCount = useMemo(() => results.filter((r) => r.correct).length, [results]);
   const firstTryQuizCount = useMemo(
     () => results.filter((r) => r.correct && r.attempts === 1).length,
@@ -1174,21 +1180,18 @@ export default function App() {
             personalBest={currentQuizRecord}
             recordBadges={lastQuizRecordBadges}
             allRoundCountries={queue}
-            missedCountries={missedQuizCountries}
+            results={results}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
             onPlayAgain={() => startQuizRound(mode, poolSelection, roundLength, capitalsSubMode)}
-            onPracticeMissed={
-              missedQuizCountries.length > 0
-                ? () =>
-                    startQuizRound(
-                      mode,
-                      poolSelection,
-                      'all',
-                      capitalsSubMode,
-                      customLists,
-                      missedQuizCountries,
-                    )
-                : undefined
+            onPracticeCountries={(countries) =>
+              startQuizRound(
+                mode,
+                poolSelection,
+                'all',
+                capitalsSubMode,
+                customLists,
+                countries,
+              )
             }
             onSaveAsList={openSaveAsListModal}
           />
