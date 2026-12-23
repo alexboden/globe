@@ -1,0 +1,907 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  Clock,
+  Crosshair,
+  Eye,
+  GraduationCap,
+  Lightbulb,
+  LocateFixed,
+  MapPin,
+  Play,
+  RotateCcw,
+  SkipForward,
+  Sparkles,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  COUNTRIES,
+  iso2ToFlag,
+  normalizeGeoText,
+  type CountryMeta,
+} from '../data/countries';
+import { formatPopulation } from '../data/countryInfo';
+import { COUNTRY_STATS_BY_ISO2 } from '../data/countryStats';
+import {
+  SUBREGION_CLUSTERS,
+  formatTimeUntilReview,
+  getMasteryTier,
+  getNearbyCountries,
+  getSrsPoolStats,
+  type LearnRecallStyle,
+  type MasteryTier,
+  type SrsStore,
+  type SubregionCluster,
+} from '../game/srs';
+import type { FeedbackMessage, PoolSelection } from '../game/types';
+import { isCustomListSelection } from '../game/types';
+import type { WorldGeoDataset } from '../globe/geoData';
+
+export type LearnPhase = 'hub' | 'tour' | 'practice' | 'complete';
+
+export interface LearnSessionSummaryItem {
+  country: CountryMeta;
+  firstPassClean: boolean;
+  requeuedCount: number;
+  skippedAsKnown?: boolean;
+}
+
+interface LearnHudProps {
+  phase: LearnPhase;
+  pool: CountryMeta[];
+  selection: PoolSelection;
+  selectionLabel: string;
+  srsStore: SrsStore;
+  dataset: WorldGeoDataset;
+  recallStyle: LearnRecallStyle;
+  onRecallStyleChange: (style: LearnRecallStyle) => void;
+  // Session metadata
+  sessionTitle: string;
+  sessionKind: 'lesson' | 'review';
+  // Tour state
+  tourCountries: CountryMeta[];
+  tourIndex: number;
+  onTourPrev: () => void;
+  onTourNext: () => void;
+  onTourMarkKnown: (country: CountryMeta) => void;
+  onTourStartPractice: () => void;
+  // Practice state
+  activeStepMode: 'pinpoint' | 'identify';
+  currentTarget: CountryMeta | null;
+  clearedCount: number;
+  totalBatchCount: number;
+  isRequeuedItem: boolean;
+  attemptsUsed: number;
+  maxAttempts: number;
+  hintLevel: number;
+  awaitingNext: boolean;
+  wasCorrect: boolean | null;
+  feedback: FeedbackMessage | null;
+  onSubmitText: (value: string) => boolean;
+  onRequestHint: () => void;
+  onRevealOrSkip: () => void;
+  onNextPracticeItem: () => void;
+  onRecenterTarget: () => void;
+  // Summary state
+  sessionSummary: LearnSessionSummaryItem[];
+  // Hub & navigation actions
+  onStartNextLesson: (cluster?: SubregionCluster) => void;
+  onStartDueReview: (cluster?: SubregionCluster) => void;
+  onPreviewCluster: (cluster: SubregionCluster) => void;
+  onExitSession: () => void;
+  onFlyToCountry: (countryId: string) => void;
+  onResetSrs: () => void;
+}
+
+const TIER_LABELS: Record<MasteryTier, string> = {
+  new: 'New',
+  learning: 'Learning',
+  familiar: 'Familiar',
+  mastered: 'Mastered',
+};
+
+export function LearnHud({
+  phase,
+  pool,
+  selection,
+  selectionLabel,
+  srsStore,
+  dataset,
+  recallStyle,
+  onRecallStyleChange,
+  sessionTitle,
+  sessionKind,
+  tourCountries,
+  tourIndex,
+  onTourPrev,
+  onTourNext,
+  onTourMarkKnown,
+  onTourStartPractice,
+  activeStepMode,
+  currentTarget,
+  clearedCount,
+  totalBatchCount,
+  isRequeuedItem,
+  attemptsUsed,
+  maxAttempts,
+  hintLevel,
+  awaitingNext,
+  wasCorrect,
+  feedback,
+  onSubmitText,
+  onRequestHint,
+  onRevealOrSkip,
+  onNextPracticeItem,
+  onRecenterTarget,
+  sessionSummary,
+  onStartNextLesson,
+  onStartDueReview,
+  onPreviewCluster,
+  onExitSession,
+  onFlyToCountry,
+  onResetSrs,
+}: LearnHudProps) {
+  const [inputValue, setInputValue] = useState('');
+  const [shake, setShake] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [selectedSugIdx, setSelectedSugIdx] = useState(0);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [hubCollapsedMobile, setHubCollapsedMobile] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const now = Date.now();
+  const poolStats = useMemo(() => getSrsPoolStats(pool, srsStore, now), [pool, srsStore, now]);
+
+  const visibleClusters = useMemo(() => {
+    if (isCustomListSelection(selection)) return [];
+    if (selection === 'World') return SUBREGION_CLUSTERS;
+    return SUBREGION_CLUSTERS.filter((c) => c.continent === selection);
+  }, [selection]);
+
+  // Reset typing input & focus when practice target changes
+  useEffect(() => {
+    setInputValue('');
+    setSelectedSugIdx(0);
+    if (phase === 'practice' && activeStepMode === 'identify' && !awaitingNext) {
+      setTimeout(() => inputRef.current?.focus(), 35);
+    }
+  }, [phase, activeStepMode, currentTarget?.id, awaitingNext, clearedCount]);
+
+  // Keyboard shortcuts during Guided Tour
+  useEffect(() => {
+    if (phase !== 'tour') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'ArrowRight' || e.key === 'Enter') {
+        e.preventDefault();
+        if (tourIndex >= tourCountries.length - 1) onTourStartPractice();
+        else onTourNext();
+      } else if (e.key === 'ArrowLeft' && tourIndex > 0) {
+        e.preventDefault();
+        onTourPrev();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [phase, tourIndex, tourCountries.length, onTourNext, onTourPrev, onTourStartPractice]);
+
+  // Enter to advance when awaiting next practice item
+  useEffect(() => {
+    if (phase !== 'practice' || !awaitingNext) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        onNextPracticeItem();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [phase, awaitingNext, onNextPracticeItem]);
+
+  const suggestions = useMemo(() => {
+    if (phase !== 'practice' || activeStepMode !== 'identify' || !showSuggestions || awaitingNext) {
+      return [];
+    }
+    const norm = normalizeGeoText(inputValue);
+    if (norm.length < 1) return [];
+    const list: { label: string; sub: string }[] = [];
+    const seen = new Set<string>();
+    const searchPool = pool.length >= 10 ? pool : COUNTRIES;
+    for (const c of searchPool) {
+      const key = normalizeGeoText(c.name);
+      if (seen.has(key)) continue;
+      if (key.includes(norm) || (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm))) {
+        seen.add(key);
+        list.push({ label: c.name, sub: c.subregion });
+      }
+      if (list.length >= 6) break;
+    }
+    return list;
+  }, [phase, activeStepMode, showSuggestions, awaitingNext, inputValue, pool]);
+
+  const handleIdentifySubmit = (val?: string) => {
+    if (awaitingNext) {
+      onNextPracticeItem();
+      return;
+    }
+    const raw = (val ?? inputValue).trim();
+    if (!raw) return;
+    const ok = onSubmitText(raw);
+    if (ok) {
+      setInputValue('');
+    } else {
+      setShake(true);
+      setTimeout(() => setShake(false), 340);
+      inputRef.current?.select();
+    }
+  };
+
+  // ==================== PHASE 1: LEARN HUB (ROADMAP + HEATMAP) ====================
+  if (phase === 'hub') {
+    const masteredPct = poolStats.total > 0 ? (poolStats.masteredCount / poolStats.total) * 100 : 0;
+    const familiarPct = poolStats.total > 0 ? (poolStats.familiarCount / poolStats.total) * 100 : 0;
+    const learningPct = poolStats.total > 0 ? (poolStats.learningCount / poolStats.total) * 100 : 0;
+    const nextBatchLabel =
+      poolStats.newCount > 0
+        ? `Learn Next ${Math.min(5, poolStats.newCount)}`
+        : `Practice ${Math.min(5, poolStats.total)}`;
+
+    return (
+      <aside
+        className={`learn-hub-panel glass-panel hud-interactive ${hubCollapsedMobile ? 'collapsed-mobile' : ''}`}
+        aria-label="Learn Mode Roadmap"
+      >
+        <div className="learn-hub-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <div className="brand-mark" style={{ width: 32, height: 32 }}>
+              <GraduationCap size={17} />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <h2 className="learn-hub-title">{selectionLabel} Mastery</h2>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Spaced repetition · saved locally
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-ghost learn-mobile-toggle"
+            style={{ padding: '4px 8px', fontSize: 11.5 }}
+            onClick={() => setHubCollapsedMobile((v) => !v)}
+          >
+            {hubCollapsedMobile ? 'Expand' : 'Map'}
+          </button>
+        </div>
+
+        {/* Segmented Mastery Bar */}
+        <div className="learn-mastery-block">
+          <div className="learn-mastery-bar" aria-label="Mastery breakdown">
+            <span className="mbar-seg mastered" style={{ width: `${masteredPct}%` }} />
+            <span className="mbar-seg familiar" style={{ width: `${familiarPct}%` }} />
+            <span className="mbar-seg learning" style={{ width: `${learningPct}%` }} />
+          </div>
+          <div className="learn-mastery-legend">
+            <span className="mleg-item">
+              <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
+              <strong>{poolStats.masteredCount}</strong> Mastered
+            </span>
+            <span className="mleg-item">
+              <span className="legend-dot" style={{ background: '#14b8a6' }} />
+              <strong>{poolStats.familiarCount}</strong> Familiar
+            </span>
+            <span className="mleg-item">
+              <span className="legend-dot" style={{ background: '#eab308' }} />
+              <strong>{poolStats.learningCount}</strong> Learning
+            </span>
+            <span className="mleg-item">
+              <span className="legend-dot" style={{ background: 'rgba(186, 214, 242, 0.35)' }} />
+              <strong>{poolStats.newCount}</strong> New
+            </span>
+          </div>
+        </div>
+
+        {/* Primary Smart Actions */}
+        <div className="learn-hub-actions">
+          {poolStats.dueCount > 0 && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ flex: 1 }}
+              onClick={() => onStartDueReview()}
+            >
+              <Clock size={14} />
+              <span>Review Due ({poolStats.dueCount})</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`btn ${poolStats.dueCount === 0 ? 'btn-primary' : ''}`}
+            style={{ flex: 1 }}
+            onClick={() => onStartNextLesson()}
+            disabled={pool.length === 0}
+          >
+            <Play size={14} />
+            <span>{nextBatchLabel}</span>
+          </button>
+        </div>
+
+        {/* Recall Mode Selector */}
+        <div className="learn-style-row">
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.07em' }}>
+            Recall
+          </span>
+          <div className="segmented-control" role="group" aria-label="Recall quiz style">
+            {(
+              [
+                ['mixed', 'Adaptive'],
+                ['pinpoint', 'Pinpoint'],
+                ['identify', 'Identify'],
+              ] as [LearnRecallStyle, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`seg-btn ${recallStyle === id ? 'active' : ''}`}
+                onClick={() => onRecallStyleChange(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Subregion Roadmap */}
+        {!hubCollapsedMobile && visibleClusters.length > 0 && (
+          <div className="learn-cluster-list">
+            <div className="lists-section-label">
+              <BookOpen size={12} /> Subregion Roadmap ({visibleClusters.length})
+            </div>
+            <div className="learn-cluster-scroll">
+              {visibleClusters.map((cluster) => {
+                const st = getSrsPoolStats(cluster.countries, srsStore, now);
+                const mPct = st.total > 0 ? (st.masteredCount / st.total) * 100 : 0;
+                const fPct = st.total > 0 ? (st.familiarCount / st.total) * 100 : 0;
+                const lPct = st.total > 0 ? (st.learningCount / st.total) * 100 : 0;
+                const solid = st.masteredCount + st.familiarCount;
+                return (
+                  <div
+                    key={cluster.id}
+                    className="learn-cluster-row"
+                    onClick={() => onPreviewCluster(cluster)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onPreviewCluster(cluster);
+                      }
+                    }}
+                  >
+                    <div className="learn-cluster-info">
+                      <div className="learn-cluster-name-row">
+                        <strong>{cluster.name}</strong>
+                        {selection === 'World' && (
+                          <span className="learn-cluster-cont">{cluster.continent}</span>
+                        )}
+                        {st.dueCount > 0 && (
+                          <span className="cluster-due-pill">{st.dueCount} due</span>
+                        )}
+                      </div>
+                      <div className="learn-cluster-bar-row">
+                        <div className="learn-mastery-bar mini">
+                          <span className="mbar-seg mastered" style={{ width: `${mPct}%` }} />
+                          <span className="mbar-seg familiar" style={{ width: `${fPct}%` }} />
+                          <span className="mbar-seg learning" style={{ width: `${lPct}%` }} />
+                        </div>
+                        <span className="continent-count">
+                          {solid}/{st.total}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      className="learn-cluster-cta"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {st.dueCount > 0 ? (
+                        <button
+                          type="button"
+                          className="btn btn-amber-soft"
+                          style={{ padding: '5px 9px', fontSize: 11.5 }}
+                          onClick={() => onStartDueReview(cluster)}
+                        >
+                          Review
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: '5px 9px', fontSize: 11.5 }}
+                          onClick={() => onStartNextLesson(cluster)}
+                        >
+                          {st.newCount > 0 ? 'Learn' : 'Drill'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {!hubCollapsedMobile && srsStore.totalReviews > 0 && (
+          <div className="learn-hub-footer">
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              {srsStore.totalReviews.toLocaleString()} total reviews
+            </span>
+            {!confirmReset ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ padding: '4px 8px', fontSize: 11.5, color: 'var(--text-muted)' }}
+                onClick={() => setConfirmReset(true)}
+              >
+                <Trash2 size={12} />
+                <span>Reset</span>
+              </button>
+            ) : (
+              <div style={{ display: 'flex', gap: 5 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                  onClick={() => setConfirmReset(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger-soft"
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                  onClick={() => {
+                    onResetSrs();
+                    setConfirmReset(false);
+                  }}
+                >
+                  Confirm Reset
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </aside>
+    );
+  }
+
+  // ==================== PHASE 2: GUIDED TOUR ====================
+  if (phase === 'tour') {
+    const country = tourCountries[tourIndex];
+    if (!country) return null;
+    const stats = COUNTRY_STATS_BY_ISO2[country.iso2.toUpperCase()];
+    const nearby = getNearbyCountries(country, dataset, 3);
+    const card = srsStore.cards[country.id];
+    const tier = getMasteryTier(card);
+    const pct = tourCountries.length > 0 ? ((tourIndex + 1) / tourCountries.length) * 100 : 0;
+    const isLast = tourIndex >= tourCountries.length - 1;
+
+    return (
+      <div className="prompt-stack">
+        <div className="prompt-card glass-panel hud-interactive">
+          <div className="prompt-meta-row">
+            <span className="prompt-kicker">
+              <BookOpen size={13} /> Guided Tour · {sessionTitle}
+            </span>
+            <div className="stat-pills">
+              <span className={`stat-pill tier-pill tier-${tier}`}>{TIER_LABELS[tier]}</span>
+              <span className="stat-pill">
+                {tourIndex + 1}/{tourCountries.length}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ padding: 3 }}
+                onClick={onExitSession}
+                title="Back to Roadmap"
+                aria-label="Exit guided tour"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+
+          <div className="prompt-main-row">
+            <div className="prompt-target-wrap">
+              <span className="flag-badge" aria-hidden="true">
+                {iso2ToFlag(country.iso2)}
+              </span>
+              <div>
+                <h1 className="prompt-target-text">{country.name}</h1>
+                <div className="prompt-subtext">
+                  Capital: <strong style={{ color: '#fde3b4' }}>{country.capital}</strong>
+                  {stats?.population ? ` · Pop ${formatPopulation(stats.population)}` : ''}
+                  {` · ${country.subregion}`}
+                </div>
+              </div>
+            </div>
+
+            <div className="prompt-actions">
+              {tourIndex > 0 && (
+                <button type="button" className="btn" onClick={onTourPrev} title="Previous country">
+                  <ArrowLeft size={14} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onTourMarkKnown(country)}
+                title="I already know this country — schedule it 3 days out"
+              >
+                <Check size={14} />
+                <span>Know it</span>
+              </button>
+              {isLast ? (
+                <button type="button" className="btn btn-primary" onClick={onTourStartPractice}>
+                  <span>Start Recall</span>
+                  <ArrowRight size={14} />
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary" onClick={onTourNext}>
+                  <span>Next</span>
+                  <ArrowRight size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {nearby.length > 0 && (
+            <div className="hint-strip">
+              <span className="hint-pill">
+                Near: {nearby.map((n) => n.name).join(', ')}
+              </span>
+              {stats?.landlocked !== undefined && (
+                <span className="hint-pill">{stats.landlocked ? 'Landlocked' : 'Coastal'}</span>
+              )}
+            </div>
+          )}
+
+          <div className="thin-progress-track">
+            <div className="thin-progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== PHASE 3: ACTIVE RECALL LOOP ====================
+  if (phase === 'practice' && currentTarget) {
+    const isTypingMode = activeStepMode === 'identify';
+    const pct = totalBatchCount > 0 ? Math.min(100, (clearedCount / totalBatchCount) * 100) : 0;
+
+    const hints: string[] = [];
+    if (hintLevel >= 1) {
+      hints.push(`Region: ${currentTarget.subregion} (${currentTarget.continent})`);
+    }
+    if (hintLevel >= 2) {
+      hints.push(`Capital: ${currentTarget.capital}`);
+      if (isTypingMode) hints.push(`Starts with "${currentTarget.name[0]}"`);
+    }
+
+    return (
+      <>
+        <div className="prompt-stack">
+          <div className="prompt-card glass-panel hud-interactive">
+            <div className="prompt-meta-row">
+              <span className="prompt-kicker">
+                {isTypingMode ? <Eye size={13} /> : <Crosshair size={13} />}
+                {sessionKind === 'review' ? 'SRS Review' : `Practice · ${sessionTitle}`}
+                {isRequeuedItem && <span className="requeue-tag">Retry</span>}
+              </span>
+
+              <div className="stat-pills">
+                <span className="stat-pill emerald">
+                  {clearedCount}/{totalBatchCount} locked in
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: 3 }}
+                  onClick={onExitSession}
+                  title="Back to Roadmap"
+                  aria-label="Exit practice session"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+
+            <div className="prompt-main-row">
+              <div className="prompt-target-wrap">
+                {(!isTypingMode || awaitingNext) && (
+                  <span className="flag-badge" aria-hidden="true">
+                    {iso2ToFlag(currentTarget.iso2)}
+                  </span>
+                )}
+                <div>
+                  {!isTypingMode ? (
+                    <>
+                      <h1 className="prompt-target-text">{currentTarget.name}</h1>
+                      <div className="prompt-subtext">
+                        Click this country on the globe
+                        {!awaitingNext && (
+                          <>
+                            {' · '}
+                            <span className="strike-dots" title={`${maxAttempts - attemptsUsed} attempts left`}>
+                              {Array.from({ length: maxAttempts }).map((_, i) => (
+                                <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
+                              ))}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <h1 className="prompt-target-text">
+                        {awaitingNext ? currentTarget.name : 'Which country is highlighted?'}
+                      </h1>
+                      <div className="prompt-subtext">
+                        {awaitingNext
+                          ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
+                          : 'Type the country name below'}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="prompt-actions">
+                {isTypingMode && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={onRecenterTarget}
+                    title="Re-center globe on highlighted country"
+                  >
+                    <LocateFixed size={14} />
+                  </button>
+                )}
+
+                {!awaitingNext ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={onRequestHint}
+                      disabled={hintLevel >= 2}
+                      title="Show a hint"
+                    >
+                      <Lightbulb size={14} />
+                      <span>Hint</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={onRevealOrSkip}
+                      title="Reveal answer and re-queue"
+                    >
+                      <SkipForward size={14} />
+                      <span>Reveal</span>
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="btn btn-primary" onClick={onNextPracticeItem}>
+                    <span>{wasCorrect ? 'Continue' : 'Next'}</span>
+                    <ArrowRight size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {hints.length > 0 && (
+              <div className="hint-strip">
+                {hints.map((h) => (
+                  <span key={h} className="hint-pill">
+                    {h}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="thin-progress-track">
+              <div className="thin-progress-fill" style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+
+          {feedback && (
+            <div key={feedback.id} className={`feedback-toast glass-panel ${feedback.tone}`}>
+              {feedback.tone === 'correct' && <CheckCircle2 size={16} />}
+              {feedback.tone === 'wrong' && <XCircle size={16} />}
+              <span>{feedback.title}</span>
+              {feedback.subtitle && <span className="feedback-sub">— {feedback.subtitle}</span>}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Typing Dock when step is Identify */}
+        {isTypingMode && (
+          <div className="bottom-dock">
+            {suggestions.length > 0 && (
+              <div className="suggestions-list glass-panel hud-interactive">
+                {suggestions.map((sug, idx) => (
+                  <button
+                    key={sug.label}
+                    type="button"
+                    className={`suggestion-item ${idx === selectedSugIdx ? 'selected' : ''}`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleIdentifySubmit(sug.label);
+                    }}
+                  >
+                    <span>{sug.label}</span>
+                    <span className="suggestion-sub">{sug.sub}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <form
+              className={`input-dock-card glass-panel hud-interactive ${shake ? 'shake' : ''}`}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (suggestions.length > 0 && suggestions[selectedSugIdx]) {
+                  handleIdentifySubmit(suggestions[selectedSugIdx].label);
+                } else {
+                  handleIdentifySubmit();
+                }
+              }}
+            >
+              <input
+                ref={inputRef}
+                type="text"
+                className="geo-input"
+                value={inputValue}
+                onChange={(e) => {
+                  setInputValue(e.target.value);
+                  setSelectedSugIdx(0);
+                }}
+                onFocus={() => setShowSuggestions(true)}
+                onBlur={() => setTimeout(() => setShowSuggestions(false), 140)}
+                onKeyDown={(e) => {
+                  if (suggestions.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setSelectedSugIdx((i) => (i + 1) % suggestions.length);
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setSelectedSugIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                    }
+                  }
+                }}
+                placeholder={awaitingNext ? 'Press Enter to continue...' : 'Type the highlighted country...'}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button type="submit" className="btn btn-primary">
+                {awaitingNext ? 'Next' : 'Check'}
+              </button>
+            </form>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // ==================== PHASE 4: SESSION COMPLETE ====================
+  const cleanCount = sessionSummary.filter((s) => s.firstPassClean).length;
+  const totalPracticed = sessionSummary.length;
+
+  return (
+    <aside className="summary-panel glass-panel hud-interactive" aria-label="Learn session summary">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div className="brand-mark" style={{ width: 34, height: 34 }}>
+          <Sparkles size={18} />
+        </div>
+        <div>
+          <h2 className="summary-title">
+            {sessionKind === 'review' ? 'Review Complete' : 'Lesson Complete'}
+          </h2>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
+            {sessionTitle}
+          </div>
+        </div>
+      </div>
+
+      <div className="summary-metrics">
+        <div className="metric-box">
+          <span className="metric-value" style={{ color: 'var(--accent-emerald)' }}>
+            {cleanCount}/{totalPracticed}
+          </span>
+          <span className="metric-label">1st-Try</span>
+        </div>
+        <div className="metric-box">
+          <span className="metric-value" style={{ color: '#14b8a6' }}>
+            {poolStats.masteredCount + poolStats.familiarCount}/{poolStats.total}
+          </span>
+          <span className="metric-label">Solid</span>
+        </div>
+        <div className="metric-box">
+          <span className="metric-value" style={{ color: 'var(--accent-gold)' }}>
+            {poolStats.dueCount}
+          </span>
+          <span className="metric-label">Due Left</span>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="lists-section-label">
+          <Clock size={12} /> Updated Spaced Repetition Schedule
+        </div>
+        <div className="summary-missed-list">
+          {sessionSummary.map((item) => {
+            const card = srsStore.cards[item.country.id];
+            const tier = getMasteryTier(card);
+            const nextDueLabel = card ? formatTimeUntilReview(card.nextReviewAt, now) : 'New';
+            return (
+              <button
+                key={item.country.id}
+                type="button"
+                className={`learn-summary-row tier-${tier}`}
+                onClick={() => onFlyToCountry(item.country.id)}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span>{iso2ToFlag(item.country.iso2)}</span>
+                  <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.country.name}
+                  </strong>
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, fontSize: 11.5 }}>
+                  <span className={`try-badge tier-badge-${tier}`}>{TIER_LABELS[tier]}</span>
+                  <span style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                    {nextDueLabel}
+                  </span>
+                  <MapPin size={12} color="var(--text-muted)" />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="summary-actions">
+        {poolStats.dueCount > 0 ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ flex: 1 }}
+            onClick={() => onStartDueReview()}
+          >
+            <Clock size={15} />
+            <span>Review Due ({poolStats.dueCount})</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ flex: 1 }}
+            onClick={() => onStartNextLesson()}
+          >
+            <Play size={15} />
+            <span>{poolStats.newCount > 0 ? `Learn Next ${Math.min(5, poolStats.newCount)}` : 'Practice More'}</span>
+          </button>
+        )}
+        <button type="button" className="btn" style={{ flex: 1 }} onClick={onExitSession}>
+          <RotateCcw size={14} />
+          <span>Roadmap</span>
+        </button>
+      </div>
+    </aside>
+  );
+}

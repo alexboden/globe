@@ -1,7 +1,7 @@
 import { COUNTRIES, COUNTRY_BY_ID, type Continent, type CountryMeta } from '../data/countries';
 import type { CustomList } from './customLists';
 
-export type GameMode = 'pinpoint' | 'identify' | 'capitals' | 'blitz' | 'explore';
+export type GameMode = 'learn' | 'pinpoint' | 'identify' | 'capitals' | 'blitz' | 'explore';
 export type RegionFilter = 'World' | Continent;
 export type PoolSelection = RegionFilter | `list:${string}`;
 export type CapitalsSubMode = 'name-capital' | 'find-globe';

@@ -4,6 +4,7 @@ import {
   Crosshair,
   Eye,
   Globe2,
+  GraduationCap,
   Landmark,
   ListChecks,
   Moon,
@@ -31,6 +32,7 @@ interface TopBarProps {
   onOpenListsModal: () => void;
   recordsCount: number;
   onOpenRecordsModal: () => void;
+  srsDueCount?: number;
   theme: GlobeTheme;
   onToggleTheme: () => void;
   soundEnabled: boolean;
@@ -38,6 +40,7 @@ interface TopBarProps {
 }
 
 const MODE_ITEMS: { id: GameMode; label: string; icon: typeof Crosshair }[] = [
+  { id: 'learn', label: 'Learn', icon: GraduationCap },
   { id: 'pinpoint', label: 'Pinpoint', icon: Crosshair },
   { id: 'identify', label: 'Identify', icon: Eye },
   { id: 'capitals', label: 'Capitals', icon: Landmark },
@@ -59,6 +62,7 @@ export function TopBar({
   onOpenListsModal,
   recordsCount,
   onOpenRecordsModal,
+  srsDueCount = 0,
   theme,
   onToggleTheme,
   soundEnabled,
@@ -85,6 +89,11 @@ export function TopBar({
           >
             <Icon size={15} strokeWidth={2} />
             <span>{label}</span>
+            {id === 'learn' && srsDueCount > 0 && (
+              <span className="tab-due-badge" title={`${srsDueCount} countries due for review`}>
+                {srsDueCount > 99 ? '99+' : srsDueCount}
+              </span>
+            )}
           </button>
         ))}
       </nav>

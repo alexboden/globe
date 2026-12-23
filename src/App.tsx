@@ -2,6 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BlitzHud } from './components/BlitzHud';
 import { ExploreHud } from './components/ExploreHud';
 import { GlobeControls } from './components/GlobeControls';
+import {
+  LearnHud,
+  type LearnPhase,
+  type LearnSessionSummaryItem,
+} from './components/LearnHud';
 import { ListsModal, type SessionSnapshot } from './components/ListsModal';
 import { QuizHud } from './components/QuizHud';
 import { RecordsModal } from './components/RecordsModal';
@@ -37,6 +42,22 @@ import {
   recordQuizCompletion,
   type PersonalRecordsStore,
 } from './game/records';
+import {
+  applySrsReview,
+  clearSrsStore,
+  formatIntervalHours,
+  formatTimeUntilReview,
+  getDueCountries,
+  getMasteryTier,
+  isCardDue,
+  loadSrsStore,
+  markCountryAsKnown,
+  pickNextLearnBatch,
+  qualityFromAttempt,
+  type LearnRecallStyle,
+  type SrsStore,
+  type SubregionCluster,
+} from './game/srs';
 import {
   REGION_CAMERA_PRESETS,
   getCustomListId,
@@ -131,6 +152,35 @@ export default function App() {
   // ==================== EXPLORE STATE ====================
   const [exploreEntity, setExploreEntity] = useState<ExploreEntity | null>(null);
   const [exploreLabelsEnabled, setExploreLabelsEnabled] = useState(true);
+
+  // ==================== LEARN / SPACED REPETITION STATE ====================
+  const [srsStore, setSrsStore] = useState<SrsStore>(() => loadSrsStore());
+  const [learnPhase, setLearnPhase] = useState<LearnPhase>('hub');
+  const [learnRecallStyle, setLearnRecallStyle] = useState<LearnRecallStyle>('mixed');
+  const [learnSessionKind, setLearnSessionKind] = useState<'lesson' | 'review'>('lesson');
+  const [learnSessionTitle, setLearnSessionTitle] = useState('');
+  const [learnActiveCluster, setLearnActiveCluster] = useState<SubregionCluster | null>(null);
+  const [learnTourCountries, setLearnTourCountries] = useState<CountryMeta[]>([]);
+  const [learnTourIndex, setLearnTourIndex] = useState(0);
+  const [learnPracticeQueue, setLearnPracticeQueue] = useState<
+    { country: CountryMeta; isRequeue: boolean; stepMode: 'pinpoint' | 'identify' }[]
+  >([]);
+  const [learnClearedIds, setLearnClearedIds] = useState<Set<string>>(() => new Set());
+  const [learnBatchTotal, setLearnBatchTotal] = useState(0);
+  const [learnSummaryMap, setLearnSummaryMap] = useState<Record<string, LearnSessionSummaryItem>>(
+    {},
+  );
+  const [learnSessionColors, setLearnSessionColors] = useState<Record<string, CountryState>>({});
+  const [learnAttemptsUsed, setLearnAttemptsUsed] = useState(0);
+  const [learnHintLevel, setLearnHintLevel] = useState(0);
+  const [learnAwaitingNext, setLearnAwaitingNext] = useState(false);
+  const [learnLastWasCorrect, setLearnLastWasCorrect] = useState<boolean | null>(null);
+  const learnFirstPassLoggedRef = useRef<Set<string>>(new Set());
+  const learnPendingRequeueRef = useRef(false);
+  const learnQueueRef = useRef<
+    { country: CountryMeta; isRequeue: boolean; stepMode: 'pinpoint' | 'identify' }[]
+  >([]);
+  learnQueueRef.current = learnPracticeQueue;
 
   // Persist custom lists whenever they change
   useEffect(() => {
@@ -380,6 +430,11 @@ export default function App() {
         startQuizRound(nextMode, poolSelection, roundLength, capitalsSubMode);
       } else if (nextMode === 'blitz') {
         resetBlitz(poolSelection, blitzDuration);
+      } else if (nextMode === 'learn') {
+        setLearnPhase('hub');
+        setLearnActiveCluster(null);
+        const preset = getCameraForSelection(poolSelection, customLists);
+        globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 700);
       } else if (nextMode === 'explore') {
         const preset = getCameraForSelection(poolSelection, customLists);
         globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 700);
@@ -415,6 +470,12 @@ export default function App() {
         startQuizRound(mode, nextSel, effectiveLen, capitalsSubMode, listsOverride);
       } else if (mode === 'blitz') {
         resetBlitz(nextSel, blitzDuration, listsOverride);
+      } else if (mode === 'learn') {
+        clearTimers();
+        setLearnPhase('hub');
+        setLearnActiveCluster(null);
+        const preset = getCameraForSelection(nextSel, listsOverride);
+        globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750);
       } else {
         const preset = getCameraForSelection(nextSel, listsOverride);
         globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750);
@@ -485,7 +546,8 @@ export default function App() {
       savedList?: CustomList,
     ) => {
       const nextSel: PoolSelection = `list:${listId}`;
-      const nextMode = targetMode ?? (mode === 'explore' ? 'pinpoint' : mode);
+      const nextMode =
+        targetMode ?? (mode === 'explore' || mode === 'learn' ? 'pinpoint' : mode);
       const nextLists = savedList
         ? customLists.some((l) => l.id === savedList.id)
           ? customLists.map((l) => (l.id === savedList.id ? savedList : l))
@@ -676,6 +738,344 @@ export default function App() {
     [currentTarget, streak, clearTimers, advanceQuiz],
   );
 
+  // ==================== LEARN / SPACED REPETITION HANDLERS ====================
+  const resolveStepModeForCountry = useCallback(
+    (countryId: string, style: LearnRecallStyle, store: SrsStore): 'pinpoint' | 'identify' => {
+      if (style === 'pinpoint') return 'pinpoint';
+      if (style === 'identify') return 'identify';
+      const card = store.cards[countryId];
+      // Adaptive: recognition (Pinpoint) for New/Learning boxes 0-1, production (Identify) for Familiar+ boxes 2+
+      return card && card.box >= 2 ? 'identify' : 'pinpoint';
+    },
+    [],
+  );
+
+  const startLearnPracticeBatch = useCallback(
+    (countries: CountryMeta[], kind: 'lesson' | 'review', titleOverride?: string) => {
+      clearTimers();
+      if (countries.length === 0) {
+        setLearnPhase('hub');
+        return;
+      }
+
+      const shuffled = shuffleArray(countries);
+      const q = shuffled.map((c) => ({
+        country: c,
+        isRequeue: false,
+        stepMode: resolveStepModeForCountry(c.id, learnRecallStyle, srsStore),
+      }));
+
+      learnFirstPassLoggedRef.current = new Set();
+      learnPendingRequeueRef.current = false;
+      setLearnSessionKind(kind);
+      if (titleOverride) setLearnSessionTitle(titleOverride);
+      setLearnPracticeQueue(q);
+      setLearnClearedIds(new Set());
+      setLearnBatchTotal(countries.length);
+      setLearnSessionColors({});
+      setLearnAttemptsUsed(0);
+      setLearnHintLevel(0);
+      setLearnAwaitingNext(false);
+      setLearnLastWasCorrect(null);
+      setFeedback(null);
+      setLearnPhase('practice');
+
+      setLearnSummaryMap((prev) => {
+        const next: Record<string, LearnSessionSummaryItem> = {};
+        for (const c of countries) {
+          next[c.id] = prev[c.id] ?? {
+            country: c,
+            firstPassClean: true,
+            requeuedCount: 0,
+          };
+        }
+        return next;
+      });
+
+      const first = q[0];
+      if (first.stepMode === 'identify') {
+        setTimeout(() => globeRef.current?.flyToCountry(first.country.id, 780), 50);
+      } else {
+        const cam = computeCameraForCountries(countries, dataset);
+        setTimeout(() => globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 760), 50);
+      }
+    },
+    [clearTimers, resolveStepModeForCountry, learnRecallStyle, srsStore, dataset],
+  );
+
+  const startLearnLesson = useCallback(
+    (cluster?: SubregionCluster) => {
+      clearTimers();
+      const sourcePool = cluster ? cluster.countries : pool;
+      if (sourcePool.length === 0) return;
+
+      const batch = pickNextLearnBatch(sourcePool, srsStore, dataset, 5);
+      const title = cluster
+        ? cluster.name
+        : batch.length > 0 && batch.every((c) => c.subregion === batch[0].subregion)
+          ? batch[0].subregion
+          : selectionLabel;
+
+      setLearnActiveCluster(cluster ?? null);
+      setLearnSessionKind('lesson');
+      setLearnSessionTitle(title);
+      setLearnTourCountries(batch);
+      setLearnTourIndex(0);
+      setLearnSummaryMap({});
+      setFeedback(null);
+      setLearnPhase('tour');
+
+      if (batch[0]) {
+        setTimeout(() => globeRef.current?.flyToCountry(batch[0].id, 780), 50);
+      }
+    },
+    [clearTimers, pool, srsStore, dataset, selectionLabel],
+  );
+
+  const startLearnDueReview = useCallback(
+    (cluster?: SubregionCluster) => {
+      const sourcePool = cluster ? cluster.countries : pool;
+      const due = getDueCountries(sourcePool, srsStore).slice(0, 12);
+      if (due.length === 0) {
+        showToast('info', 'All caught up — no cards due right now!', undefined, 2200);
+        return;
+      }
+      setLearnActiveCluster(cluster ?? null);
+      setLearnSummaryMap({});
+      const title = cluster ? `${cluster.name} Review` : `${selectionLabel} Review`;
+      startLearnPracticeBatch(due, 'review', title);
+    },
+    [pool, srsStore, selectionLabel, showToast, startLearnPracticeBatch],
+  );
+
+  const handleLearnTourPrev = useCallback(() => {
+    setLearnTourIndex((idx) => {
+      const next = Math.max(0, idx - 1);
+      const target = learnTourCountries[next];
+      if (target) globeRef.current?.flyToCountry(target.id, 680);
+      return next;
+    });
+  }, [learnTourCountries]);
+
+  const handleLearnTourNext = useCallback(() => {
+    setLearnTourIndex((idx) => {
+      const next = Math.min(learnTourCountries.length - 1, idx + 1);
+      const target = learnTourCountries[next];
+      if (target) globeRef.current?.flyToCountry(target.id, 680);
+      return next;
+    });
+  }, [learnTourCountries]);
+
+  const handleLearnTourMarkKnown = useCallback(
+    (country: CountryMeta) => {
+      const { store, card } = markCountryAsKnown(srsStore, country.id);
+      setSrsStore(store);
+      sfx.playCorrect(2);
+      showToast(
+        'correct',
+        `${iso2ToFlag(country.iso2)} ${country.name} marked Familiar`,
+        `Next review in ${formatIntervalHours(card.intervalHours)}`,
+        1800,
+      );
+
+      const remaining = learnTourCountries.filter((c) => c.id !== country.id);
+      setLearnTourCountries(remaining);
+      if (remaining.length === 0) {
+        setLearnPhase('hub');
+        return;
+      }
+      const nextIdx = Math.min(learnTourIndex, remaining.length - 1);
+      setLearnTourIndex(nextIdx);
+      if (remaining[nextIdx]) {
+        globeRef.current?.flyToCountry(remaining[nextIdx].id, 680);
+      }
+    },
+    [srsStore, learnTourCountries, learnTourIndex, showToast],
+  );
+
+  const advanceLearnPractice = useCallback(() => {
+    clearTimers();
+    const curQueue = learnQueueRef.current;
+    if (curQueue.length === 0) {
+      setLearnPhase('complete');
+      return;
+    }
+
+    const [current, ...rest] = curQueue;
+    const shouldRequeue = learnPendingRequeueRef.current;
+    learnPendingRequeueRef.current = false;
+
+    const nextQueue = shouldRequeue
+      ? [...rest, { ...current, isRequeue: true }]
+      : rest;
+
+    setLearnPracticeQueue(nextQueue);
+    setLearnAttemptsUsed(0);
+    setLearnHintLevel(0);
+    setLearnAwaitingNext(false);
+    setLearnLastWasCorrect(null);
+
+    if (nextQueue.length === 0) {
+      setLearnPhase('complete');
+      sfx.playComplete();
+      const focusCountries = learnActiveCluster ? learnActiveCluster.countries : pool;
+      const cam =
+        focusCountries.length > 0 && focusCountries.length < COUNTRIES.length
+          ? computeCameraForCountries(focusCountries, dataset)
+          : getCameraForSelection(poolSelection, customLists);
+      globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 820);
+      return;
+    }
+
+    const nextItem = nextQueue[0];
+    if (nextItem.stepMode === 'identify') {
+      globeRef.current?.flyToCountry(nextItem.country.id, 740);
+    }
+  }, [clearTimers, learnActiveCluster, pool, dataset, poolSelection, customLists, getCameraForSelection]);
+
+  const resolveLearnPracticeItem = useCallback(
+    (correct: boolean, attempts: number, usedHint: boolean, autoAdvance: boolean) => {
+      const activeItem = learnQueueRef.current[0];
+      if (!activeItem) return;
+      const country = activeItem.country;
+      const isCleanFirstTry = correct && attempts <= 1 && !usedHint;
+      const isFirstPass = !learnFirstPassLoggedRef.current.has(country.id);
+
+      let updatedIntervalLabel = '';
+      if (isFirstPass) {
+        learnFirstPassLoggedRef.current.add(country.id);
+        const quality = qualityFromAttempt(correct, attempts, usedHint);
+        const { store, card } = applySrsReview(srsStore, country.id, quality);
+        setSrsStore(store);
+        updatedIntervalLabel = formatIntervalHours(card.intervalHours);
+      } else {
+        const existing = srsStore.cards[country.id];
+        updatedIntervalLabel = existing ? formatIntervalHours(existing.intervalHours) : '4h';
+      }
+
+      setLearnAwaitingNext(true);
+      setLearnLastWasCorrect(correct);
+
+      if (isCleanFirstTry) {
+        learnPendingRequeueRef.current = false;
+        setLearnClearedIds((prev) => {
+          const next = new Set(prev);
+          next.add(country.id);
+          return next;
+        });
+        setLearnSessionColors((prev) => ({
+          ...prev,
+          [country.id]: prev[country.id] ?? 'correct',
+        }));
+        sfx.playCorrect(learnClearedIds.size + 1);
+        showToast(
+          'correct',
+          `${iso2ToFlag(country.iso2)} ${country.name}!`,
+          activeItem.isRequeue
+            ? `Locked in · Review in ${updatedIntervalLabel}`
+            : `Next review in ${updatedIntervalLabel}`,
+          1900,
+        );
+      } else if (correct) {
+        // Solved on 2nd/3rd try or with hint: mark amber/orange & re-queue once so learner nails it clean
+        learnPendingRequeueRef.current = true;
+        setLearnSessionColors((prev) => ({
+          ...prev,
+          [country.id]: attempts === 2 ? 'correct2' : 'correct3',
+        }));
+        setLearnSummaryMap((prev) => {
+          const cur = prev[country.id] ?? { country, firstPassClean: false, requeuedCount: 0 };
+          return {
+            ...prev,
+            [country.id]: {
+              ...cur,
+              firstPassClean: false,
+              requeuedCount: cur.requeuedCount + 1,
+            },
+          };
+        });
+        sfx.playCorrect(1);
+        showToast(
+          'correct',
+          `${iso2ToFlag(country.iso2)} ${country.name}`,
+          `${attempts === 2 ? '2nd try' : attempts >= 3 ? `${attempts}rd try` : 'Hint used'} · Re-queued to lock in`,
+          2100,
+        );
+      } else {
+        // Missed / revealed: re-queue & fly to country so user sees its location clearly
+        learnPendingRequeueRef.current = true;
+        setLearnSessionColors((prev) => ({
+          ...prev,
+          [country.id]: 'correct3',
+        }));
+        setLearnSummaryMap((prev) => {
+          const cur = prev[country.id] ?? { country, firstPassClean: false, requeuedCount: 0 };
+          return {
+            ...prev,
+            [country.id]: {
+              ...cur,
+              firstPassClean: false,
+              requeuedCount: cur.requeuedCount + 1,
+            },
+          };
+        });
+        sfx.playWrong();
+        globeRef.current?.flyToCountry(country.id, 800);
+      }
+
+      if (correct && autoAdvance) {
+        clearTimers();
+        autoAdvanceTimerRef.current = window.setTimeout(() => {
+          advanceLearnPractice();
+        }, 1050);
+      }
+    },
+    [srsStore, learnClearedIds.size, showToast, clearTimers, advanceLearnPractice],
+  );
+
+  const handleLearnTextSubmit = useCallback(
+    (rawInput: string): boolean => {
+      const activeItem = learnQueueRef.current[0];
+      if (!activeItem || learnAwaitingNext || learnPhase !== 'practice') return false;
+      const target = activeItem.country;
+      if (isCountryMatch(rawInput, target)) {
+        const nextAttempts = learnAttemptsUsed + 1;
+        setLearnAttemptsUsed(nextAttempts);
+        resolveLearnPracticeItem(true, nextAttempts, learnHintLevel > 0, true);
+        return true;
+      }
+      setLearnAttemptsUsed((a) => a + 1);
+      sfx.playWrong();
+      showToast('wrong', 'Not quite — try again or use a hint', undefined, 1600);
+      return false;
+    },
+    [learnAwaitingNext, learnPhase, learnAttemptsUsed, learnHintLevel, resolveLearnPracticeItem, showToast],
+  );
+
+  const handleLearnHint = useCallback(() => {
+    const activeItem = learnQueueRef.current[0];
+    if (!activeItem || learnAwaitingNext) return;
+    const nextLevel = Math.min(2, learnHintLevel + 1);
+    setLearnHintLevel(nextLevel);
+    if (activeItem.stepMode === 'pinpoint' && nextLevel === 1) {
+      const preset = REGION_CAMERA_PRESETS[activeItem.country.continent];
+      globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 780);
+    }
+  }, [learnAwaitingNext, learnHintLevel]);
+
+  const handleLearnReveal = useCallback(() => {
+    const activeItem = learnQueueRef.current[0];
+    if (!activeItem || learnAwaitingNext) return;
+    const target = activeItem.country;
+    showToast(
+      'info',
+      `${iso2ToFlag(target.iso2)} ${target.name}`,
+      `Capital: ${target.capital} · Re-queued for practice`,
+      3000,
+    );
+    resolveLearnPracticeItem(false, learnAttemptsUsed + 1, true, false);
+  }, [learnAwaitingNext, learnAttemptsUsed, resolveLearnPracticeItem, showToast]);
+
   // Handle clicking a country on the 3D globe
   const handleGlobeCountryClick = useCallback(
     (feature: GlobeFeature) => {
@@ -687,6 +1087,94 @@ export default function App() {
           globeRef.current?.panToFeatureIfOutOfView(entity.featureKey, 600);
         } else {
           showToast('info', feature.territoryNote ?? feature.name, undefined, 2200);
+        }
+        return;
+      }
+
+      // LEARN MODE
+      if (mode === 'learn') {
+        if (learnPhase === 'hub' || learnPhase === 'complete') {
+          if (feature.countryId && COUNTRY_BY_ID[feature.countryId]) {
+            const c = COUNTRY_BY_ID[feature.countryId];
+            const card = srsStore.cards[c.id];
+            const tier = getMasteryTier(card);
+            const tierLabel = tier.charAt(0).toUpperCase() + tier.slice(1);
+            const dueText = card ? ` · Review ${formatTimeUntilReview(card.nextReviewAt)}` : ' · Not studied yet';
+            showToast(
+              tier === 'mastered' ? 'correct' : 'info',
+              `${iso2ToFlag(c.iso2)} ${c.name}`,
+              `${tierLabel}${dueText} · Capital: ${c.capital}`,
+              2600,
+            );
+            globeRef.current?.panToFeatureIfOutOfView(c.id, 580);
+          } else if (feature.territoryNote) {
+            showToast('info', feature.territoryNote, undefined, 1800);
+          }
+          return;
+        }
+
+        if (learnPhase === 'tour') {
+          if (feature.countryId && COUNTRY_BY_ID[feature.countryId]) {
+            const c = COUNTRY_BY_ID[feature.countryId];
+            showToast('info', `${iso2ToFlag(c.iso2)} ${c.name}`, `Capital: ${c.capital}`, 1800);
+          }
+          return;
+        }
+
+        // LEARN PRACTICE (Pinpoint step)
+        const activeItem = learnPracticeQueue[0];
+        if (
+          learnPhase !== 'practice' ||
+          !activeItem ||
+          activeItem.stepMode !== 'pinpoint' ||
+          learnAwaitingNext
+        ) {
+          return;
+        }
+
+        if (!feature.countryId) {
+          showToast(
+            'info',
+            feature.territoryNote ?? `${feature.name} (non-sovereign territory)`,
+            'No strike counted',
+            2000,
+          );
+          return;
+        }
+
+        const target = activeItem.country;
+        if (feature.countryId === target.id) {
+          const nextAttempts = learnAttemptsUsed + 1;
+          setLearnAttemptsUsed(nextAttempts);
+          resolveLearnPracticeItem(true, nextAttempts, learnHintLevel > 0, true);
+        } else {
+          const nextAttempts = learnAttemptsUsed + 1;
+          setLearnAttemptsUsed(nextAttempts);
+          globeRef.current?.flashWrongCountry(feature.key, 800);
+          sfx.playWrong();
+
+          const targetFeat = dataset.featureByCountryId.get(target.id);
+          const clickedMeta = COUNTRY_BY_ID[feature.countryId];
+          const clickedName = clickedMeta?.name ?? feature.name;
+
+          let hintSub = '';
+          if (targetFeat) {
+            const km = geoDistanceKm(feature.focusCenter, targetFeat.focusCenter);
+            const dir = compassDirection(feature.focusCenter, targetFeat.focusCenter);
+            hintSub = `try ~${km.toLocaleString()} km ${dir}`;
+          }
+
+          if (nextAttempts >= MAX_PINPOINT_ATTEMPTS) {
+            showToast(
+              'wrong',
+              `That was ${clickedName}`,
+              `Revealing ${target.name} — re-queued for practice`,
+              3000,
+            );
+            resolveLearnPracticeItem(false, nextAttempts, learnHintLevel > 0, false);
+          } else {
+            showToast('wrong', `That's ${clickedName}`, hintSub, 2400);
+          }
         }
         return;
       }
@@ -784,6 +1272,13 @@ export default function App() {
       blitzFinished,
       resolveQuestion,
       showToast,
+      learnPhase,
+      srsStore,
+      learnPracticeQueue,
+      learnAwaitingNext,
+      learnAttemptsUsed,
+      learnHintLevel,
+      resolveLearnPracticeItem,
     ],
   );
 
@@ -959,6 +1454,46 @@ export default function App() {
       return map;
     }
 
+    if (mode === 'learn') {
+      if (learnPhase === 'hub' || learnPhase === 'complete') {
+        const now = Date.now();
+        for (const c of pool) {
+          const card = srsStore.cards[c.id];
+          const tier = getMasteryTier(card);
+          if (tier === 'mastered') {
+            map.set(c.id, 'correct');
+          } else if (tier === 'familiar') {
+            map.set(c.id, 'familiar');
+          } else if (tier === 'learning') {
+            map.set(c.id, isCardDue(card, now) || card?.box === 0 ? 'correct3' : 'correct2');
+          }
+        }
+        return map;
+      }
+
+      if (learnPhase === 'tour') {
+        learnTourCountries.forEach((c, idx) => {
+          if (idx < learnTourIndex) map.set(c.id, 'familiar');
+          else if (idx === learnTourIndex) map.set(c.id, 'target');
+        });
+        return map;
+      }
+
+      // Learn practice phase
+      for (const [cid, st] of Object.entries(learnSessionColors)) {
+        map.set(cid, st);
+      }
+      const activeItem = learnPracticeQueue[0];
+      if (activeItem) {
+        if (learnAwaitingNext && learnLastWasCorrect === false) {
+          map.set(activeItem.country.id, 'missed');
+        } else if (activeItem.stepMode === 'identify' && !learnAwaitingNext) {
+          map.set(activeItem.country.id, 'target');
+        }
+      }
+      return map;
+    }
+
     if (mode === 'blitz') {
       for (const id of blitzFoundIds) {
         map.set(id, 'correct');
@@ -1008,6 +1543,14 @@ export default function App() {
     currentTarget,
     capitalsSubMode,
     awaitingNext,
+    learnPhase,
+    srsStore,
+    learnTourCountries,
+    learnTourIndex,
+    learnSessionColors,
+    learnPracticeQueue,
+    learnAwaitingNext,
+    learnLastWasCorrect,
   ]);
 
   // ==================== SPOILER-FREE HOVER TOOLTIP ====================
@@ -1038,6 +1581,30 @@ export default function App() {
       };
     }
 
+    if (mode === 'learn') {
+      if (!feat.countryId || !COUNTRY_BY_ID[feat.countryId]) return null;
+      const c = COUNTRY_BY_ID[feat.countryId];
+      if (learnPhase === 'hub' || learnPhase === 'complete' || learnPhase === 'tour') {
+        const card = srsStore.cards[c.id];
+        const tier = getMasteryTier(card);
+        const tierLabel = tier.charAt(0).toUpperCase() + tier.slice(1);
+        const dueLabel = card ? formatTimeUntilReview(card.nextReviewAt) : 'New';
+        return {
+          flag: iso2ToFlag(c.iso2),
+          label: c.name,
+          sub: tier === 'new' ? 'New' : `${tierLabel} · ${dueLabel}`,
+        };
+      }
+      if (learnClearedIds.has(c.id)) {
+        return {
+          flag: iso2ToFlag(c.iso2),
+          label: c.name,
+          sub: c.capital,
+        };
+      }
+      return null;
+    }
+
     if (mode === 'blitz') {
       if (feat.countryId && (blitzFoundIds.has(feat.countryId) || blitzFinished)) {
         const c = COUNTRY_BY_ID[feat.countryId];
@@ -1063,7 +1630,7 @@ export default function App() {
       }
     }
     return null;
-  }, [hoverInfo.feature, mode, blitzFoundIds, blitzFinished, results]);
+  }, [hoverInfo.feature, mode, blitzFoundIds, blitzFinished, results, learnPhase, srsStore, learnClearedIds]);
 
   const correctQuizCount = useMemo(() => results.filter((r) => r.correct).length, [results]);
   const firstTryQuizCount = useMemo(
@@ -1093,6 +1660,11 @@ export default function App() {
     [records.quiz, records.blitz],
   );
 
+  const globalSrsDueCount = useMemo(
+    () => getDueCountries(COUNTRIES, srsStore).length,
+    [srsStore],
+  );
+
   return (
     <main className={`app-shell theme-${theme}`}>
       {/* Full-viewport Interactive 3D Globe */}
@@ -1120,6 +1692,7 @@ export default function App() {
           }}
           recordsCount={totalSavedRecordsCount}
           onOpenRecordsModal={() => setRecordsModalOpen(true)}
+          srsDueCount={globalSrsDueCount}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'oceanic' ? 'midnight' : 'oceanic'))}
           soundEnabled={soundEnabled}
@@ -1223,6 +1796,66 @@ export default function App() {
           />
         )}
 
+        {/* Learn / Spaced Repetition Mode */}
+        {mode === 'learn' && (
+          <LearnHud
+            phase={learnPhase}
+            pool={pool}
+            selection={poolSelection}
+            selectionLabel={selectionLabel}
+            srsStore={srsStore}
+            dataset={dataset}
+            recallStyle={learnRecallStyle}
+            onRecallStyleChange={setLearnRecallStyle}
+            sessionTitle={learnSessionTitle}
+            sessionKind={learnSessionKind}
+            tourCountries={learnTourCountries}
+            tourIndex={learnTourIndex}
+            onTourPrev={handleLearnTourPrev}
+            onTourNext={handleLearnTourNext}
+            onTourMarkKnown={handleLearnTourMarkKnown}
+            onTourStartPractice={() => startLearnPracticeBatch(learnTourCountries, 'lesson')}
+            activeStepMode={learnPracticeQueue[0]?.stepMode ?? 'pinpoint'}
+            currentTarget={learnPracticeQueue[0]?.country ?? null}
+            clearedCount={learnClearedIds.size}
+            totalBatchCount={learnBatchTotal}
+            isRequeuedItem={Boolean(learnPracticeQueue[0]?.isRequeue)}
+            attemptsUsed={learnAttemptsUsed}
+            maxAttempts={MAX_PINPOINT_ATTEMPTS}
+            hintLevel={learnHintLevel}
+            awaitingNext={learnAwaitingNext}
+            wasCorrect={learnLastWasCorrect}
+            feedback={feedback}
+            onSubmitText={handleLearnTextSubmit}
+            onRequestHint={handleLearnHint}
+            onRevealOrSkip={handleLearnReveal}
+            onNextPracticeItem={advanceLearnPractice}
+            onRecenterTarget={() => {
+              const t = learnPracticeQueue[0]?.country;
+              if (t) globeRef.current?.flyToCountry(t.id, 650);
+            }}
+            sessionSummary={Object.values(learnSummaryMap)}
+            onStartNextLesson={(cluster) => startLearnLesson(cluster ?? learnActiveCluster ?? undefined)}
+            onStartDueReview={(cluster) => startLearnDueReview(cluster)}
+            onPreviewCluster={(cluster) => {
+              const cam = computeCameraForCountries(cluster.countries, dataset);
+              globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 720);
+            }}
+            onExitSession={() => {
+              clearTimers();
+              setLearnPhase('hub');
+              setFeedback(null);
+              const preset = getCameraForSelection(poolSelection, customLists);
+              globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 700);
+            }}
+            onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
+            onResetSrs={() => {
+              setSrsStore(clearSrsStore());
+              showToast('info', 'Spaced repetition progress reset', undefined, 2000);
+            }}
+          />
+        )}
+
         {/* Explore Interactive Atlas Mode */}
         {mode === 'explore' && (
           <ExploreHud
@@ -1253,8 +1886,8 @@ export default function App() {
           />
         )}
 
-        {/* Subtle Bottom-Left Legend (visible in active quiz/blitz modes) */}
-        {mode !== 'explore' && !quizComplete && (
+        {/* Subtle Bottom-Left Legend (visible in active quiz/blitz/learn modes) */}
+        {mode !== 'explore' && !quizComplete && !(mode === 'learn' && (learnPhase === 'hub' || learnPhase === 'complete')) && (
           <div className="bottom-left-badge glass-panel">
             {mode === 'blitz' ? (
               <>

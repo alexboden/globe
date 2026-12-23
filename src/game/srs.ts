@@ -1,0 +1,472 @@
+import { COUNTRIES, type Continent, type CountryMeta } from '../data/countries';
+import { geoDistanceKm, type WorldGeoDataset } from '../globe/geoData';
+
+const SRS_STORAGE_KEY = 'meridian_srs_v1';
+
+export type MasteryTier = 'new' | 'learning' | 'familiar' | 'mastered';
+export type SrsQuality = 'again' | 'hard' | 'good' | 'easy';
+export type LearnRecallStyle = 'pinpoint' | 'identify' | 'mixed';
+
+export interface SrsCard {
+  countryId: string;
+  /** Leitner / SRS progression box: 0 = new/lapsed, 1 = learning, 2-3 = familiar, 4+ = mastered */
+  box: number;
+  /** SM-2 ease factor (1.3 .. 2.7) */
+  ease: number;
+  /** Current review interval in hours */
+  intervalHours: number;
+  /** Epoch ms when the card is next due */
+  nextReviewAt: number;
+  /** Epoch ms of last review */
+  lastReviewedAt: number;
+  /** Total reviews logged */
+  reps: number;
+  /** Times missed / lapsed */
+  lapses: number;
+  /** Consecutive 1st-try clean recalls */
+  streak: number;
+}
+
+export interface SrsStore {
+  version: 1;
+  cards: Record<string, SrsCard>;
+  totalReviews: number;
+  updatedAt: number;
+}
+
+export interface SubregionCluster {
+  id: string;
+  name: string;
+  continent: Continent;
+  countries: CountryMeta[];
+}
+
+export interface SrsPoolStats {
+  total: number;
+  newCount: number;
+  learningCount: number;
+  familiarCount: number;
+  masteredCount: number;
+  dueCount: number;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_HOURS = 24;
+const MAX_INTERVAL_HOURS = 90 * DAY_HOURS;
+
+/** Ordered pedagogical progression of all 23 world subregions */
+const CONTINENT_ORDER: Continent[] = [
+  'Europe',
+  'North America',
+  'South America',
+  'Asia',
+  'Africa',
+  'Oceania',
+];
+
+export const SUBREGION_CLUSTERS: SubregionCluster[] = (() => {
+  const byCont = new Map<Continent, Map<string, CountryMeta[]>>();
+  for (const cont of CONTINENT_ORDER) {
+    byCont.set(cont, new Map());
+  }
+  for (const c of COUNTRIES) {
+    const map = byCont.get(c.continent);
+    if (!map) continue;
+    const list = map.get(c.subregion) ?? [];
+    list.push(c);
+    map.set(c.subregion, list);
+  }
+  const clusters: SubregionCluster[] = [];
+  for (const cont of CONTINENT_ORDER) {
+    const map = byCont.get(cont);
+    if (!map) continue;
+    const names = [...map.keys()].sort((a, b) => a.localeCompare(b));
+    for (const name of names) {
+      const countries = map.get(name) ?? [];
+      clusters.push({
+        id: `${cont}::${name}`,
+        name,
+        continent: cont,
+        countries,
+      });
+    }
+  }
+  return clusters;
+})();
+
+export function createEmptySrsStore(): SrsStore {
+  return {
+    version: 1,
+    cards: {},
+    totalReviews: 0,
+    updatedAt: Date.now(),
+  };
+}
+
+export function loadSrsStore(): SrsStore {
+  try {
+    const raw = localStorage.getItem(SRS_STORAGE_KEY);
+    if (!raw) return createEmptySrsStore();
+    const parsed = JSON.parse(raw) as Partial<SrsStore>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.cards || typeof parsed.cards !== 'object') {
+      return createEmptySrsStore();
+    }
+    return {
+      version: 1,
+      cards: parsed.cards,
+      totalReviews: Number(parsed.totalReviews) || 0,
+      updatedAt: Number(parsed.updatedAt) || Date.now(),
+    };
+  } catch {
+    return createEmptySrsStore();
+  }
+}
+
+export function saveSrsStore(store: SrsStore): void {
+  try {
+    localStorage.setItem(SRS_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // Ignore storage quota / private-browsing errors
+  }
+}
+
+export function clearSrsStore(): SrsStore {
+  const empty = createEmptySrsStore();
+  try {
+    localStorage.removeItem(SRS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  return empty;
+}
+
+export function getMasteryTier(card?: SrsCard | null): MasteryTier {
+  if (!card || card.reps === 0) return 'new';
+  if (card.box >= 4) return 'mastered';
+  if (card.box >= 2) return 'familiar';
+  return 'learning';
+}
+
+export function isCardDue(card: SrsCard | undefined, now = Date.now()): boolean {
+  if (!card || card.reps === 0) return false;
+  return card.nextReviewAt <= now;
+}
+
+export function qualityFromAttempt(
+  correct: boolean,
+  attempts: number,
+  usedHint: boolean,
+): SrsQuality {
+  if (!correct) return 'again';
+  if (attempts <= 1 && !usedHint) return 'easy';
+  if (attempts === 2 || (attempts <= 1 && usedHint)) return 'good';
+  return 'hard';
+}
+
+function nextIntervalForBox(box: number, prevIntervalHours: number, ease: number): number {
+  switch (box) {
+    case 0:
+      return 0;
+    case 1:
+      return 4; // 4 hours
+    case 2:
+      return DAY_HOURS; // 1 day
+    case 3:
+      return 3 * DAY_HOURS; // 3 days
+    case 4:
+      return 7 * DAY_HOURS; // 7 days
+    case 5:
+      return 18 * DAY_HOURS; // 18 days
+    default:
+      return Math.min(
+        MAX_INTERVAL_HOURS,
+        Math.round(Math.max(18 * DAY_HOURS, prevIntervalHours) * ease),
+      );
+  }
+}
+
+export function applySrsReview(
+  prevStore: SrsStore,
+  countryId: string,
+  quality: SrsQuality,
+  now = Date.now(),
+): { store: SrsStore; card: SrsCard } {
+  const prev = prevStore.cards[countryId];
+  const baseEase = prev?.ease ?? 2.3;
+  const baseBox = prev?.box ?? 0;
+  const baseInterval = prev?.intervalHours ?? 0;
+
+  let nextBox = baseBox;
+  let nextEase = baseEase;
+  let nextIntervalHours = 0;
+  let nextLapses = prev?.lapses ?? 0;
+  let nextStreak = prev?.streak ?? 0;
+
+  if (quality === 'easy') {
+    nextBox = Math.min(8, baseBox + 1);
+    nextEase = Math.min(2.7, Number((baseEase + 0.08).toFixed(2)));
+    nextIntervalHours = nextIntervalForBox(nextBox, baseInterval, nextEase);
+    nextStreak += 1;
+  } else if (quality === 'good') {
+    // 2nd try or hint: gentle progression up to Familiar (box 2)
+    nextBox = baseBox === 0 ? 1 : Math.min(2, baseBox + 1);
+    nextEase = Math.max(1.3, Number((baseEase - 0.08).toFixed(2)));
+    nextIntervalHours = nextBox === 1 ? 2 : 12;
+    nextStreak = 0;
+  } else if (quality === 'hard') {
+    // 3rd+ try: keep in learning bucket for near-term review
+    nextBox = 1;
+    nextEase = Math.max(1.3, Number((baseEase - 0.18).toFixed(2)));
+    nextIntervalHours = 1;
+    nextStreak = 0;
+  } else {
+    // Missed / revealed: lapse back to box 0
+    nextBox = 0;
+    nextEase = Math.max(1.3, Number((baseEase - 0.25).toFixed(2)));
+    nextIntervalHours = 0;
+    nextLapses += 1;
+    nextStreak = 0;
+  }
+
+  const card: SrsCard = {
+    countryId,
+    box: nextBox,
+    ease: nextEase,
+    intervalHours: nextIntervalHours,
+    nextReviewAt: now + nextIntervalHours * HOUR_MS,
+    lastReviewedAt: now,
+    reps: (prev?.reps ?? 0) + 1,
+    lapses: nextLapses,
+    streak: nextStreak,
+  };
+
+  const store: SrsStore = {
+    ...prevStore,
+    cards: {
+      ...prevStore.cards,
+      [countryId]: card,
+    },
+    totalReviews: prevStore.totalReviews + 1,
+    updatedAt: now,
+  };
+
+  saveSrsStore(store);
+  return { store, card };
+}
+
+/** Fast-track a country the learner already knows straight into Familiar (3 days) */
+export function markCountryAsKnown(
+  prevStore: SrsStore,
+  countryId: string,
+  now = Date.now(),
+): { store: SrsStore; card: SrsCard } {
+  const prev = prevStore.cards[countryId];
+  const nextBox = Math.max(prev?.box ?? 0, 3);
+  const intervalHours = nextIntervalForBox(nextBox, prev?.intervalHours ?? 0, prev?.ease ?? 2.4);
+  const card: SrsCard = {
+    countryId,
+    box: nextBox,
+    ease: Math.max(prev?.ease ?? 2.4, 2.4),
+    intervalHours,
+    nextReviewAt: now + intervalHours * HOUR_MS,
+    lastReviewedAt: now,
+    reps: Math.max(1, (prev?.reps ?? 0) + 1),
+    lapses: prev?.lapses ?? 0,
+    streak: Math.max(1, (prev?.streak ?? 0) + 1),
+  };
+
+  const store: SrsStore = {
+    ...prevStore,
+    cards: {
+      ...prevStore.cards,
+      [countryId]: card,
+    },
+    totalReviews: prevStore.totalReviews + 1,
+    updatedAt: now,
+  };
+
+  saveSrsStore(store);
+  return { store, card };
+}
+
+export function getSrsPoolStats(
+  pool: CountryMeta[],
+  store: SrsStore,
+  now = Date.now(),
+): SrsPoolStats {
+  let newCount = 0;
+  let learningCount = 0;
+  let familiarCount = 0;
+  let masteredCount = 0;
+  let dueCount = 0;
+
+  for (const c of pool) {
+    const card = store.cards[c.id];
+    const tier = getMasteryTier(card);
+    if (tier === 'new') newCount++;
+    else if (tier === 'learning') learningCount++;
+    else if (tier === 'familiar') familiarCount++;
+    else masteredCount++;
+
+    if (isCardDue(card, now)) dueCount++;
+  }
+
+  return {
+    total: pool.length,
+    newCount,
+    learningCount,
+    familiarCount,
+    masteredCount,
+    dueCount,
+  };
+}
+
+export function getDueCountries(
+  pool: CountryMeta[],
+  store: SrsStore,
+  now = Date.now(),
+): CountryMeta[] {
+  return pool
+    .filter((c) => isCardDue(store.cards[c.id], now))
+    .sort((a, b) => {
+      const ca = store.cards[a.id];
+      const cb = store.cards[b.id];
+      // Most overdue & lowest box first
+      if (ca.box !== cb.box) return ca.box - cb.box;
+      return ca.nextReviewAt - cb.nextReviewAt;
+    });
+}
+
+/** Order countries along a smooth geographic chain (NW -> nearest neighbors) so the 3D globe glides naturally */
+export function orderCountriesGeographically(
+  countries: CountryMeta[],
+  dataset: WorldGeoDataset,
+): CountryMeta[] {
+  if (countries.length <= 2) return [...countries];
+
+  const coords = new Map<string, [number, number]>();
+  for (const c of countries) {
+    const gf = dataset.featureByCountryId.get(c.id);
+    coords.set(c.id, gf?.focusCenter ?? c.focusCenter ?? [0, 0]);
+  }
+
+  const remaining = [...countries];
+  // Start with the northernmost / westernmost country in the batch
+  remaining.sort((a, b) => {
+    const [lonA, latA] = coords.get(a.id) ?? [0, 0];
+    const [lonB, latB] = coords.get(b.id) ?? [0, 0];
+    return latB - latA || lonA - lonB;
+  });
+
+  const ordered: CountryMeta[] = [remaining.shift()!];
+  while (remaining.length > 0) {
+    const lastCoord = coords.get(ordered[ordered.length - 1].id) ?? [0, 0];
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const candCoord = coords.get(remaining[i].id) ?? [0, 0];
+      const d = geoDistanceKm(lastCoord, candCoord);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    ordered.push(remaining.splice(bestIdx, 1)[0]);
+  }
+
+  return ordered;
+}
+
+/** Pick the next cohesive batch of `batchSize` countries to learn (favoring unseen neighbors in one cluster) */
+export function pickNextLearnBatch(
+  pool: CountryMeta[],
+  store: SrsStore,
+  dataset: WorldGeoDataset,
+  batchSize = 5,
+  now = Date.now(),
+): CountryMeta[] {
+  if (pool.length <= batchSize) {
+    return orderCountriesGeographically(pool, dataset);
+  }
+
+  const unseen = pool.filter((c) => getMasteryTier(store.cards[c.id]) === 'new');
+  if (unseen.length > 0) {
+    // Group unseen by subregion so a "Learn Next 5" from World/Continent teaches one cohesive neighborhood
+    const bySub = new Map<string, CountryMeta[]>();
+    for (const c of unseen) {
+      const list = bySub.get(c.subregion) ?? [];
+      list.push(c);
+      bySub.set(c.subregion, list);
+    }
+    // Prefer a subregion that already has some progress (finish what you started), else the first subregion
+    const subEntries = [...bySub.entries()].sort((a, b) => {
+      const aStarted = pool.some(
+        (c) => c.subregion === a[0] && getMasteryTier(store.cards[c.id]) !== 'new',
+      );
+      const bStarted = pool.some(
+        (c) => c.subregion === b[0] && getMasteryTier(store.cards[c.id]) !== 'new',
+      );
+      if (aStarted !== bStarted) return aStarted ? -1 : 1;
+      return a[1].length - b[1].length;
+    });
+
+    const chosenSubUnseen = subEntries[0][1];
+    const orderedUnseen = orderCountriesGeographically(chosenSubUnseen, dataset);
+    return orderedUnseen.slice(0, batchSize);
+  }
+
+  // All countries in pool have been seen: pick due first, then weakest boxes / oldest reviews
+  const ranked = [...pool].sort((a, b) => {
+    const ca = store.cards[a.id];
+    const cb = store.cards[b.id];
+    const dueA = isCardDue(ca, now) ? 0 : 1;
+    const dueB = isCardDue(cb, now) ? 0 : 1;
+    if (dueA !== dueB) return dueA - dueB;
+    const boxA = ca?.box ?? 0;
+    const boxB = cb?.box ?? 0;
+    if (boxA !== boxB) return boxA - boxB;
+    return (ca?.nextReviewAt ?? 0) - (cb?.nextReviewAt ?? 0);
+  });
+
+  return orderCountriesGeographically(ranked.slice(0, batchSize), dataset);
+}
+
+/** Find the 3 nearest neighboring sovereign countries for spatial anchoring during Guided Tour */
+export function getNearbyCountries(
+  country: CountryMeta,
+  dataset: WorldGeoDataset,
+  limit = 3,
+): CountryMeta[] {
+  const originFeat = dataset.featureByCountryId.get(country.id);
+  const origin = originFeat?.focusCenter ?? country.focusCenter;
+  if (!origin) return [];
+
+  return COUNTRIES.filter((c) => c.id !== country.id)
+    .map((c) => {
+      const feat = dataset.featureByCountryId.get(c.id);
+      const pos = feat?.focusCenter ?? c.focusCenter;
+      const dist = pos ? geoDistanceKm(origin, pos) : Infinity;
+      return { country: c, dist };
+    })
+    .sort((a, b) => a.dist - b.dist)
+    .slice(0, limit)
+    .map((x) => x.country);
+}
+
+export function formatIntervalHours(hours: number): string {
+  if (hours <= 0) return 'now';
+  if (hours < 24) return `${Math.round(hours)}h`;
+  const days = Math.round(hours / 24);
+  if (days === 1) return '1d';
+  return `${days}d`;
+}
+
+export function formatTimeUntilReview(nextReviewAt: number, now = Date.now()): string {
+  const diffMs = nextReviewAt - now;
+  if (diffMs <= 0) return 'Due now';
+  const hours = diffMs / HOUR_MS;
+  if (hours < 1) return `in ${Math.max(1, Math.round(diffMs / 60000))}m`;
+  if (hours < 24) return `in ${Math.round(hours)}h`;
+  const days = Math.round(hours / 24);
+  return `in ${days}d`;
+}

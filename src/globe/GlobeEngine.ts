@@ -28,6 +28,7 @@ export type CountryState =
   | 'correct'
   | 'correct2'
   | 'correct3'
+  | 'familiar'
   | 'missed'
   | 'wrong'
   | 'selected';
@@ -50,6 +51,7 @@ export interface GlobeThemePalette {
   correct: number;
   correct2: number;
   correct3: number;
+  familiar: number;
   missed: number;
   wrong: number;
   selected: number;
@@ -82,6 +84,7 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     correct: 0x1ca36e,
     correct2: 0xe6be26,
     correct3: 0xe87024,
+    familiar: 0x2aa6b8,
     missed: 0xdc4a4a,
     wrong: 0xe64848,
     selected: 0x3b9eff,
@@ -111,6 +114,7 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     correct: 0x10b981,
     correct2: 0xfacc15,
     correct3: 0xf97316,
+    familiar: 0x14b8a6,
     missed: 0xe11d48,
     wrong: 0xf43f5e,
     selected: 0x0ea5e9,
@@ -994,6 +998,7 @@ export class GlobeEngine {
     if (state === 'correct') return pal.correct;
     if (state === 'correct2') return pal.correct2;
     if (state === 'correct3') return pal.correct3;
+    if (state === 'familiar') return pal.familiar;
     if (state === 'missed') return pal.missed;
     if (state === 'wrong') return pal.wrong;
 
@@ -1113,6 +1118,10 @@ export class GlobeEngine {
         entry.mesh.visible = true;
       } else if (state === 'correct3') {
         entry.mat.color.setHex(pal.correct3);
+        entry.mat.opacity = 0.95;
+        entry.mesh.visible = true;
+      } else if (state === 'familiar') {
+        entry.mat.color.setHex(pal.familiar);
         entry.mat.opacity = 0.95;
         entry.mesh.visible = true;
       } else if (state === 'missed') {
