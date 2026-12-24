@@ -3,6 +3,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { COUNTRY_BY_ID } from '../data/countries';
+import { WATER_BODY_LABELS, type WaterBodyTier } from '../data/waterBodies';
 import { getWorldGeoDataset, pickGlobeFeature, type GlobeFeature, type WorldGeoDataset } from './geoData';
 import {
   BORDER_RADIUS,
@@ -169,6 +170,17 @@ interface LabelItem {
   fontSize: number;
 }
 
+interface WaterLabelItem {
+  id: string;
+  lines: string[];
+  tier: WaterBodyTier;
+  spoilerInQuiz: boolean;
+  worldPos: THREE.Vector3;
+  normal: THREE.Vector3;
+  maxAlt: number;
+  fontSize: number;
+}
+
 /** Concise map labels for long country names so they fit cleanly inside borders */
 const SHORT_MAP_LABELS: Record<string, string> = {
   '180': 'DR Congo',
@@ -282,11 +294,14 @@ export class GlobeEngine {
   private wrongFlashes: WrongFlash[] = [];
   private showMicrostateDots = true;
   private showLabels = false;
+  private showWaterLabels = true;
+  private hideSpoilerWaterLabels = false;
 
   // HiDPI 2D cartographic label overlay (frame-locked to WebGL render)
   private labelCanvas: HTMLCanvasElement;
   private labelCtx: CanvasRenderingContext2D | null;
   private labelItems: LabelItem[] = [];
+  private waterLabelItems: WaterLabelItem[] = [];
   private labelProjVec = new THREE.Vector3();
   private labelCamDir = new THREE.Vector3();
 
@@ -393,6 +408,7 @@ export class GlobeEngine {
     this.setupLandAndBorders();
     this.setupMicrostateRings();
     this.setupLabelItems();
+    this.setupWaterLabelItems();
     this.recolorAllCountries();
     this.updateCameraPosition();
 
@@ -669,9 +685,21 @@ export class GlobeEngine {
   public setShowLabels(show: boolean): void {
     if (this.showLabels === show) return;
     this.showLabels = show;
-    if (!show && this.labelCtx) {
+    if (!this.showLabels && !this.showWaterLabels && this.labelCtx) {
       this.labelCtx.clearRect(0, 0, this.width, this.height);
     }
+  }
+
+  public setShowWaterLabels(show: boolean): void {
+    if (this.showWaterLabels === show) return;
+    this.showWaterLabels = show;
+    if (!this.showLabels && !this.showWaterLabels && this.labelCtx) {
+      this.labelCtx.clearRect(0, 0, this.width, this.height);
+    }
+  }
+
+  public setHideSpoilerWaterLabels(hide: boolean): void {
+    this.hideSpoilerWaterLabels = hide;
   }
 
   private syncLabelCanvasSize(): void {
@@ -738,12 +766,34 @@ export class GlobeEngine {
     this.labelItems = items;
   }
 
+  private setupWaterLabelItems(): void {
+    const tierOrder: Record<WaterBodyTier, number> = { ocean: 0, sea: 1, minor: 2 };
+    this.waterLabelItems = [...WATER_BODY_LABELS]
+      .sort((a, b) => tierOrder[a.tier] - tierOrder[b.tier])
+      .map((wb) => {
+        const worldPos = lonLatToVec3(wb.center[0], wb.center[1], 1.002);
+        const normal = worldPos.clone().normalize();
+        const maxAlt = wb.tier === 'ocean' ? 3.6 : wb.tier === 'sea' ? 2.25 : 1.25;
+        const fontSize = wb.tier === 'ocean' ? 12 : wb.tier === 'sea' ? 11 : 10;
+        return {
+          id: wb.id,
+          lines: wb.name.split('\n'),
+          tier: wb.tier,
+          spoilerInQuiz: Boolean(wb.spoilerInQuiz),
+          worldPos,
+          normal,
+          maxAlt,
+          fontSize,
+        };
+      });
+  }
+
   private renderLabels(): void {
     const ctx = this.labelCtx;
     if (!ctx) return;
 
     ctx.clearRect(0, 0, this.width, this.height);
-    if (!this.showLabels) return;
+    if (!this.showLabels && !this.showWaterLabels) return;
 
     const altitude = Math.max(MIN_ALTITUDE, this.camDist - 1.0);
     const horizonCos = 1.0 / Math.max(1.01, this.camDist);
@@ -753,11 +803,12 @@ export class GlobeEngine {
     this.labelCamDir.copy(this.camera.position).normalize();
     const halfW = this.width * 0.5;
     const halfH = this.height * 0.5;
+    const minLabelY = this.width <= 640 ? 155 : this.width <= 960 ? 120 : 66;
 
     // Screen-space collision boxes: [x0, y0, x1, y1]
     const placed: [number, number, number, number][] = [];
 
-    // Helper to try placing & drawing a single label
+    // Helper to try placing & drawing a single country/territory label
     const tryDraw = (item: LabelItem, isHighlighted: boolean): void => {
       if (!isHighlighted && altitude > item.maxAlt) return;
 
@@ -771,7 +822,6 @@ export class GlobeEngine {
       const sy = -this.labelProjVec.y * halfH + halfH;
 
       // Cull outside viewport margins (keep clear of top nav/prompt bar)
-      const minLabelY = this.width <= 640 ? 155 : this.width <= 960 ? 120 : 66;
       if (sx < 18 || sx > this.width - 18 || sy < minLabelY || sy > this.height - 20) return;
 
       const limbAlpha = Math.max(0, Math.min(1, (dot - minDot) / fadeSpan));
@@ -841,25 +891,117 @@ export class GlobeEngine {
       ctx.restore();
     };
 
-    // Pass 1: Selected & hovered items always get top priority
-    const activeKeys = new Set<string>();
-    if (this.selectedKey) activeKeys.add(this.selectedKey);
-    if (this.hoveredKey) activeKeys.add(this.hoveredKey);
+    if (this.showLabels) {
+      // Pass 1: Selected & hovered items always get top priority
+      const activeKeys = new Set<string>();
+      if (this.selectedKey) activeKeys.add(this.selectedKey);
+      if (this.hoveredKey) activeKeys.add(this.hoveredKey);
 
-    if (activeKeys.size > 0) {
+      if (activeKeys.size > 0) {
+        for (let i = 0; i < this.labelItems.length; i++) {
+          const item = this.labelItems[i];
+          if (activeKeys.has(item.key)) {
+            tryDraw(item, true);
+          }
+        }
+      }
+
+      // Pass 2: All remaining countries & notable territories ordered by area
       for (let i = 0; i < this.labelItems.length; i++) {
         const item = this.labelItems[i];
-        if (activeKeys.has(item.key)) {
-          tryDraw(item, true);
-        }
+        if (activeKeys.has(item.key)) continue;
+        tryDraw(item, false);
       }
     }
 
-    // Pass 2: All remaining countries & notable territories ordered by area
-    for (let i = 0; i < this.labelItems.length; i++) {
-      const item = this.labelItems[i];
-      if (activeKeys.has(item.key)) continue;
-      tryDraw(item, false);
+    // Pass 3: Cartographic water body labels (Oceans -> Major Seas -> Regional Seas)
+    if (this.showWaterLabels) {
+      const ctxWithTracking = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
+      for (let i = 0; i < this.waterLabelItems.length; i++) {
+        const item = this.waterLabelItems[i];
+        if (this.hideSpoilerWaterLabels && item.spoilerInQuiz) continue;
+        if (altitude > item.maxAlt) continue;
+
+        const dot = item.normal.dot(this.labelCamDir);
+        if (dot < minDot) continue;
+
+        this.labelProjVec.copy(item.worldPos).project(this.camera);
+        if (this.labelProjVec.z > 1) continue;
+
+        const sx = this.labelProjVec.x * halfW + halfW;
+        const sy = -this.labelProjVec.y * halfH + halfH;
+        if (sx < 24 || sx > this.width - 24 || sy < minLabelY || sy > this.height - 20) continue;
+
+        const limbAlpha = Math.max(0, Math.min(1, (dot - minDot) / fadeSpan));
+        const zoomFade =
+          item.tier === 'ocean'
+            ? Math.max(0.28, Math.min(1, (altitude - 0.12) / 0.55))
+            : Math.max(0, Math.min(1, (item.maxAlt - altitude) / 0.35 + 0.15));
+        const baseOpacity = item.tier === 'ocean' ? 0.68 : item.tier === 'sea' ? 0.74 : 0.7;
+        const alpha = Math.min(limbAlpha, zoomFade) * baseOpacity;
+        if (alpha < 0.05) continue;
+
+        const isOcean = item.tier === 'ocean';
+        const fontSize = isOcean && this.width <= 640 ? 10.5 : item.fontSize;
+        const lineHeight = fontSize + 4;
+
+        ctx.save();
+        ctx.font = `italic ${isOcean ? '500' : '500'} ${fontSize}px Fraunces, Georgia, serif`;
+        if ('letterSpacing' in ctxWithTracking) {
+          ctxWithTracking.letterSpacing = isOcean ? '2.2px' : '0.4px';
+        }
+
+        let maxLineW = 0;
+        for (const line of item.lines) {
+          const w = ctx.measureText(line).width;
+          if (w > maxLineW) maxLineW = w;
+        }
+        const totalH = item.lines.length * lineHeight;
+        const padX = isOcean ? 12 : 8;
+        const padY = 5;
+        const x0 = sx - maxLineW * 0.5 - padX;
+        const x1 = sx + maxLineW * 0.5 + padX;
+        const y0 = sy - totalH * 0.5 - padY;
+        const y1 = sy + totalH * 0.5 + padY;
+
+        let overlaps = false;
+        for (let j = 0; j < placed.length; j++) {
+          const b = placed[j];
+          if (x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) {
+          ctx.restore();
+          continue;
+        }
+        placed.push([x0, y0, x1, y1]);
+
+        ctx.globalAlpha = alpha;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = isOcean ? 2.6 : 2.4;
+        ctx.strokeStyle =
+          this.theme === 'oceanic' ? 'rgba(9, 28, 50, 0.72)' : 'rgba(4, 10, 22, 0.8)';
+        ctx.fillStyle =
+          this.theme === 'oceanic'
+            ? isOcean
+              ? '#9fd4f8'
+              : '#b5dffb'
+            : isOcean
+              ? '#7cc4f5'
+              : '#93c5fd';
+
+        const startY = sy - ((item.lines.length - 1) * lineHeight) * 0.5;
+        for (let li = 0; li < item.lines.length; li++) {
+          const ly = startY + li * lineHeight;
+          ctx.strokeText(item.lines[li], sx, ly);
+          ctx.fillText(item.lines[li], sx, ly);
+        }
+        ctx.restore();
+      }
     }
   }
 

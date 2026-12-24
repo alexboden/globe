@@ -22,6 +22,8 @@ interface GlobeCanvasProps {
   countryStates: Map<string, CountryState>;
   showMicrostateDots: boolean;
   showLabels?: boolean;
+  showWaterLabels?: boolean;
+  hideSpoilerWaterLabels?: boolean;
   autoRotate?: boolean;
   onCountryClick?: (feature: GlobeFeature) => void;
   onHoverChange?: (event: GlobeHoverEvent) => void;
@@ -33,6 +35,8 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
     countryStates,
     showMicrostateDots,
     showLabels = false,
+    showWaterLabels = true,
+    hideSpoilerWaterLabels = false,
     autoRotate = false,
     onCountryClick,
     onHoverChange,
@@ -78,6 +82,14 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
   useEffect(() => {
     engineRef.current?.setShowLabels(showLabels);
   }, [showLabels]);
+
+  useEffect(() => {
+    engineRef.current?.setShowWaterLabels(showWaterLabels);
+  }, [showWaterLabels]);
+
+  useEffect(() => {
+    engineRef.current?.setHideSpoilerWaterLabels(hideSpoilerWaterLabels);
+  }, [hideSpoilerWaterLabels]);
 
   useEffect(() => {
     engineRef.current?.setAutoRotate(autoRotate);

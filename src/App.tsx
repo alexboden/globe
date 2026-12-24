@@ -114,6 +114,7 @@ export default function App() {
   const [theme, setTheme] = useState<GlobeTheme>('oceanic');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [showMicrostateDots, setShowMicrostateDots] = useState(true);
+  const [showWaterLabels, setShowWaterLabels] = useState(true);
   const [capitalsSubMode, setCapitalsSubMode] = useState<CapitalsSubMode>('name-capital');
   const [roundLength, setRoundLength] = useState<RoundLength>(10);
 
@@ -1713,6 +1714,14 @@ export default function App() {
         countryStates={countryStates}
         showMicrostateDots={showMicrostateDots}
         showLabels={mode === 'explore' && exploreLabelsEnabled}
+        showWaterLabels={showWaterLabels}
+        hideSpoilerWaterLabels={
+          mode === 'pinpoint' ||
+          mode === 'identify' ||
+          mode === 'capitals' ||
+          mode === 'blitz' ||
+          (mode === 'learn' && learnPhase === 'practice')
+        }
         onCountryClick={handleGlobeCountryClick}
         onHoverChange={setHoverInfo}
       />
@@ -1976,6 +1985,8 @@ export default function App() {
           }}
           showMicrostateDots={showMicrostateDots}
           onToggleMicrostateDots={() => setShowMicrostateDots((v) => !v)}
+          showWaterLabels={showWaterLabels}
+          onToggleWaterLabels={() => setShowWaterLabels((v) => !v)}
           showLabelsToggle={mode === 'explore'}
           labelsEnabled={exploreLabelsEnabled}
           onToggleLabels={() => setExploreLabelsEnabled((v) => !v)}

@@ -1,4 +1,4 @@
-import { CircleDot, Compass, Minus, Plus, Tag } from 'lucide-react';
+import { CircleDot, Compass, Minus, Plus, Tag, Waves } from 'lucide-react';
 
 interface GlobeControlsProps {
   onZoomIn: () => void;
@@ -6,6 +6,8 @@ interface GlobeControlsProps {
   onResetView: () => void;
   showMicrostateDots: boolean;
   onToggleMicrostateDots: () => void;
+  showWaterLabels: boolean;
+  onToggleWaterLabels: () => void;
   showLabelsToggle?: boolean;
   labelsEnabled?: boolean;
   onToggleLabels?: () => void;
@@ -17,6 +19,8 @@ export function GlobeControls({
   onResetView,
   showMicrostateDots,
   onToggleMicrostateDots,
+  showWaterLabels,
+  onToggleWaterLabels,
   showLabelsToggle = false,
   labelsEnabled = true,
   onToggleLabels,
@@ -64,6 +68,16 @@ export function GlobeControls({
           <Tag size={16} />
         </button>
       )}
+
+      <button
+        type="button"
+        className={`icon-btn glass-panel ${showWaterLabels ? 'active' : ''}`}
+        onClick={onToggleWaterLabels}
+        title={showWaterLabels ? 'Hide ocean & sea labels' : 'Show ocean & sea labels'}
+        aria-label="Toggle ocean and sea labels"
+      >
+        <Waves size={16} />
+      </button>
 
       <button
         type="button"
