@@ -876,7 +876,7 @@ export function LearnHud({
       </div>
 
       <div className="summary-actions">
-        {poolStats.dueCount > 0 ? (
+        {poolStats.dueCount > 0 && (
           <button
             type="button"
             className="btn btn-primary"
@@ -886,20 +886,23 @@ export function LearnHud({
             <Clock size={15} />
             <span>Review Due ({poolStats.dueCount})</span>
           </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            style={{ flex: 1 }}
-            onClick={() => onStartNextLesson()}
-          >
-            <Play size={15} />
-            <span>{poolStats.newCount > 0 ? `Learn Next ${Math.min(5, poolStats.newCount)}` : 'Practice More'}</span>
-          </button>
         )}
-        <button type="button" className="btn" style={{ flex: 1 }} onClick={onExitSession}>
+        <button
+          type="button"
+          className={`btn ${poolStats.dueCount === 0 ? 'btn-primary' : ''}`}
+          style={{ flex: 1 }}
+          onClick={() => onStartNextLesson()}
+        >
+          <Play size={15} />
+          <span>
+            {poolStats.newCount > 0
+              ? `Learn Next ${Math.min(5, poolStats.newCount)}`
+              : 'Practice Next 5'}
+          </span>
+        </button>
+        <button type="button" className="btn" style={{ flex: '1 1 100%' }} onClick={onExitSession}>
           <RotateCcw size={14} />
-          <span>Roadmap</span>
+          <span>Back to Roadmap</span>
         </button>
       </div>
     </aside>

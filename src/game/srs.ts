@@ -254,6 +254,35 @@ export function applySrsReview(
   return { store, card };
 }
 
+/** After nailing an intra-session retry for a lapsed card, push its next review out 1h so it isn't instantly due */
+export function deferRequeuedCard(
+  prevStore: SrsStore,
+  countryId: string,
+  now = Date.now(),
+): { store: SrsStore; card: SrsCard } | null {
+  const prev = prevStore.cards[countryId];
+  if (!prev) return null;
+  if (prev.nextReviewAt > now + 30 * 60 * 1000) return { store: prevStore, card: prev };
+
+  const intervalHours = Math.max(1, prev.intervalHours);
+  const card: SrsCard = {
+    ...prev,
+    intervalHours,
+    nextReviewAt: now + intervalHours * HOUR_MS,
+    lastReviewedAt: now,
+  };
+  const store: SrsStore = {
+    ...prevStore,
+    cards: {
+      ...prevStore.cards,
+      [countryId]: card,
+    },
+    updatedAt: now,
+  };
+  saveSrsStore(store);
+  return { store, card };
+}
+
 /** Fast-track a country the learner already knows straight into Familiar (3 days) */
 export function markCountryAsKnown(
   prevStore: SrsStore,
@@ -384,21 +413,24 @@ export function pickNextLearnBatch(
   dataset: WorldGeoDataset,
   batchSize = 5,
   now = Date.now(),
+  excludeIds?: Set<string>,
 ): CountryMeta[] {
-  if (pool.length <= batchSize) {
-    return orderCountriesGeographically(pool, dataset);
-  }
+  if (pool.length === 0) return [];
 
   const unseen = pool.filter((c) => getMasteryTier(store.cards[c.id]) === 'new');
   if (unseen.length > 0) {
-    // Group unseen by subregion so a "Learn Next 5" from World/Continent teaches one cohesive neighborhood
+    // Group unseen by subregion so a batch teaches cohesive geographic neighbors
     const bySub = new Map<string, CountryMeta[]>();
     for (const c of unseen) {
       const list = bySub.get(c.subregion) ?? [];
       list.push(c);
       bySub.set(c.subregion, list);
     }
-    // Prefer a subregion that already has some progress (finish what you started), else the first subregion
+
+    // Order subregions: finish any partially started subregion first, then follow SUBREGION_CLUSTERS order
+    const subOrder = new Map<string, number>();
+    SUBREGION_CLUSTERS.forEach((cl, idx) => subOrder.set(cl.name, idx));
+
     const subEntries = [...bySub.entries()].sort((a, b) => {
       const aStarted = pool.some(
         (c) => c.subregion === a[0] && getMasteryTier(store.cards[c.id]) !== 'new',
@@ -407,16 +439,39 @@ export function pickNextLearnBatch(
         (c) => c.subregion === b[0] && getMasteryTier(store.cards[c.id]) !== 'new',
       );
       if (aStarted !== bStarted) return aStarted ? -1 : 1;
-      return a[1].length - b[1].length;
+      return (subOrder.get(a[0]) ?? 999) - (subOrder.get(b[0]) ?? 999);
     });
 
     const chosenSubUnseen = subEntries[0][1];
-    const orderedUnseen = orderCountriesGeographically(chosenSubUnseen, dataset);
-    return orderedUnseen.slice(0, batchSize);
+    const picked = orderCountriesGeographically(chosenSubUnseen, dataset).slice(0, batchSize);
+
+    // If learning from a multi-subregion pool and this subregion had fewer than batchSize unseen left,
+    // top up with the geographically closest unseen countries in the pool so "Learn Next 5" really gives 5.
+    if (picked.length < batchSize && unseen.length > picked.length) {
+      const pickedIds = new Set(picked.map((c) => c.id));
+      const anchor = picked[picked.length - 1];
+      const anchorPos =
+        dataset.featureByCountryId.get(anchor.id)?.focusCenter ?? anchor.focusCenter ?? [0, 0];
+      const extras = unseen
+        .filter((c) => !pickedIds.has(c.id))
+        .sort((a, b) => {
+          const posA = dataset.featureByCountryId.get(a.id)?.focusCenter ?? a.focusCenter ?? [0, 0];
+          const posB = dataset.featureByCountryId.get(b.id)?.focusCenter ?? b.focusCenter ?? [0, 0];
+          return geoDistanceKm(anchorPos, posA) - geoDistanceKm(anchorPos, posB);
+        })
+        .slice(0, batchSize - picked.length);
+      picked.push(...extras);
+    }
+
+    return orderCountriesGeographically(picked, dataset);
   }
 
-  // All countries in pool have been seen: pick due first, then weakest boxes / oldest reviews
-  const ranked = [...pool].sort((a, b) => {
+  // All countries in pool have been seen: prefer ones not in the just-completed batch,
+  // then due first, then lowest box, then least recently reviewed so rounds always rotate cleanly.
+  const hasAlternatives = Boolean(excludeIds && pool.some((c) => !excludeIds.has(c.id)));
+  const candidates = hasAlternatives && excludeIds ? pool.filter((c) => !excludeIds.has(c.id)) : pool;
+
+  const ranked = [...candidates].sort((a, b) => {
     const ca = store.cards[a.id];
     const cb = store.cards[b.id];
     const dueA = isCardDue(ca, now) ? 0 : 1;
@@ -425,7 +480,7 @@ export function pickNextLearnBatch(
     const boxA = ca?.box ?? 0;
     const boxB = cb?.box ?? 0;
     if (boxA !== boxB) return boxA - boxB;
-    return (ca?.nextReviewAt ?? 0) - (cb?.nextReviewAt ?? 0);
+    return (ca?.lastReviewedAt ?? 0) - (cb?.lastReviewedAt ?? 0);
   });
 
   return orderCountriesGeographically(ranked.slice(0, batchSize), dataset);

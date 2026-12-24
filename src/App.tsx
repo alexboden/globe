@@ -45,6 +45,7 @@ import {
 import {
   applySrsReview,
   clearSrsStore,
+  deferRequeuedCard,
   formatIntervalHours,
   formatTimeUntilReview,
   getDueCountries,
@@ -155,6 +156,9 @@ export default function App() {
 
   // ==================== LEARN / SPACED REPETITION STATE ====================
   const [srsStore, setSrsStore] = useState<SrsStore>(() => loadSrsStore());
+  const srsStoreRef = useRef(srsStore);
+  srsStoreRef.current = srsStore;
+  const lastLearnBatchIdsRef = useRef<Set<string>>(new Set());
   const [learnPhase, setLearnPhase] = useState<LearnPhase>('hub');
   const [learnRecallStyle, setLearnRecallStyle] = useState<LearnRecallStyle>('mixed');
   const [learnSessionKind, setLearnSessionKind] = useState<'lesson' | 'review'>('lesson');
@@ -762,7 +766,7 @@ export default function App() {
       const q = shuffled.map((c) => ({
         country: c,
         isRequeue: false,
-        stepMode: resolveStepModeForCountry(c.id, learnRecallStyle, srsStore),
+        stepMode: resolveStepModeForCountry(c.id, learnRecallStyle, srsStoreRef.current),
       }));
 
       learnFirstPassLoggedRef.current = new Set();
@@ -800,23 +804,45 @@ export default function App() {
         setTimeout(() => globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 760), 50);
       }
     },
-    [clearTimers, resolveStepModeForCountry, learnRecallStyle, srsStore, dataset],
+    [clearTimers, resolveStepModeForCountry, learnRecallStyle, dataset],
   );
 
   const startLearnLesson = useCallback(
     (cluster?: SubregionCluster) => {
       clearTimers();
-      const sourcePool = cluster ? cluster.countries : pool;
+      const latestStore = srsStoreRef.current;
+
+      // If continuing without an explicit cluster click, only stay inside learnActiveCluster
+      // while it still has unseen countries; otherwise advance cleanly to the full active pool!
+      const effectiveCluster =
+        cluster ??
+        (learnActiveCluster &&
+        learnActiveCluster.countries.some(
+          (c) => getMasteryTier(latestStore.cards[c.id]) === 'new',
+        )
+          ? learnActiveCluster
+          : null);
+
+      const sourcePool = effectiveCluster ? effectiveCluster.countries : pool;
       if (sourcePool.length === 0) return;
 
-      const batch = pickNextLearnBatch(sourcePool, srsStore, dataset, 5);
-      const title = cluster
-        ? cluster.name
+      const batch = pickNextLearnBatch(
+        sourcePool,
+        latestStore,
+        dataset,
+        5,
+        Date.now(),
+        lastLearnBatchIdsRef.current,
+      );
+      lastLearnBatchIdsRef.current = new Set(batch.map((c) => c.id));
+
+      const title = effectiveCluster
+        ? effectiveCluster.name
         : batch.length > 0 && batch.every((c) => c.subregion === batch[0].subregion)
           ? batch[0].subregion
           : selectionLabel;
 
-      setLearnActiveCluster(cluster ?? null);
+      setLearnActiveCluster(effectiveCluster);
       setLearnSessionKind('lesson');
       setLearnSessionTitle(title);
       setLearnTourCountries(batch);
@@ -829,13 +855,13 @@ export default function App() {
         setTimeout(() => globeRef.current?.flyToCountry(batch[0].id, 780), 50);
       }
     },
-    [clearTimers, pool, srsStore, dataset, selectionLabel],
+    [clearTimers, learnActiveCluster, pool, dataset, selectionLabel],
   );
 
   const startLearnDueReview = useCallback(
     (cluster?: SubregionCluster) => {
       const sourcePool = cluster ? cluster.countries : pool;
-      const due = getDueCountries(sourcePool, srsStore).slice(0, 12);
+      const due = getDueCountries(sourcePool, srsStoreRef.current).slice(0, 12);
       if (due.length === 0) {
         showToast('info', 'All caught up — no cards due right now!', undefined, 2200);
         return;
@@ -845,7 +871,7 @@ export default function App() {
       const title = cluster ? `${cluster.name} Review` : `${selectionLabel} Review`;
       startLearnPracticeBatch(due, 'review', title);
     },
-    [pool, srsStore, selectionLabel, showToast, startLearnPracticeBatch],
+    [pool, selectionLabel, showToast, startLearnPracticeBatch],
   );
 
   const handleLearnTourPrev = useCallback(() => {
@@ -868,7 +894,8 @@ export default function App() {
 
   const handleLearnTourMarkKnown = useCallback(
     (country: CountryMeta) => {
-      const { store, card } = markCountryAsKnown(srsStore, country.id);
+      const { store, card } = markCountryAsKnown(srsStoreRef.current, country.id);
+      srsStoreRef.current = store;
       setSrsStore(store);
       sfx.playCorrect(2);
       showToast(
@@ -890,7 +917,7 @@ export default function App() {
         globeRef.current?.flyToCountry(remaining[nextIdx].id, 680);
       }
     },
-    [srsStore, learnTourCountries, learnTourIndex, showToast],
+    [learnTourCountries, learnTourIndex, showToast],
   );
 
   const advanceLearnPractice = useCallback(() => {
@@ -945,12 +972,24 @@ export default function App() {
       if (isFirstPass) {
         learnFirstPassLoggedRef.current.add(country.id);
         const quality = qualityFromAttempt(correct, attempts, usedHint);
-        const { store, card } = applySrsReview(srsStore, country.id, quality);
+        const { store, card } = applySrsReview(srsStoreRef.current, country.id, quality);
+        srsStoreRef.current = store;
         setSrsStore(store);
         updatedIntervalLabel = formatIntervalHours(card.intervalHours);
       } else {
-        const existing = srsStore.cards[country.id];
-        updatedIntervalLabel = existing ? formatIntervalHours(existing.intervalHours) : '4h';
+        // Re-queued retry locked in cleanly: defer 1h so it doesn't immediately show as overdue
+        if (isCleanFirstTry) {
+          const deferred = deferRequeuedCard(srsStoreRef.current, country.id);
+          if (deferred) {
+            srsStoreRef.current = deferred.store;
+            setSrsStore(deferred.store);
+            updatedIntervalLabel = formatIntervalHours(deferred.card.intervalHours);
+          }
+        }
+        if (!updatedIntervalLabel) {
+          const existing = srsStoreRef.current.cards[country.id];
+          updatedIntervalLabel = existing ? formatIntervalHours(existing.intervalHours) : '1h';
+        }
       }
 
       setLearnAwaitingNext(true);
@@ -1835,7 +1874,7 @@ export default function App() {
               if (t) globeRef.current?.flyToCountry(t.id, 650);
             }}
             sessionSummary={Object.values(learnSummaryMap)}
-            onStartNextLesson={(cluster) => startLearnLesson(cluster ?? learnActiveCluster ?? undefined)}
+            onStartNextLesson={(cluster) => startLearnLesson(cluster)}
             onStartDueReview={(cluster) => startLearnDueReview(cluster)}
             onPreviewCluster={(cluster) => {
               const cam = computeCameraForCountries(cluster.countries, dataset);
@@ -1850,7 +1889,10 @@ export default function App() {
             }}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
             onResetSrs={() => {
-              setSrsStore(clearSrsStore());
+              const empty = clearSrsStore();
+              srsStoreRef.current = empty;
+              lastLearnBatchIdsRef.current = new Set();
+              setSrsStore(empty);
               showToast('info', 'Spaced repetition progress reset', undefined, 2000);
             }}
           />
