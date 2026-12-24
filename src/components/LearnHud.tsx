@@ -42,6 +42,7 @@ import {
 import type { FeedbackMessage, PoolSelection } from '../game/types';
 import { isCustomListSelection } from '../game/types';
 import type { WorldGeoDataset } from '../globe/geoData';
+import { useTypeToFocus } from '../utils/useTypeToFocus';
 
 export type LearnPhase = 'hub' | 'tour' | 'practice' | 'complete';
 
@@ -172,6 +173,20 @@ export function LearnHud({
       setTimeout(() => inputRef.current?.focus(), 35);
     }
   }, [phase, activeStepMode, currentTarget?.id, awaitingNext, clearedCount]);
+
+  useTypeToFocus({
+    enabled: phase === 'practice' && activeStepMode === 'identify' && !awaitingNext,
+    inputRef,
+    onChar: (ch) => {
+      setInputValue((prev) => prev + ch);
+      setSelectedSugIdx(0);
+      setShowSuggestions(true);
+    },
+    onBackspace: () => {
+      setInputValue((prev) => prev.slice(0, -1));
+      setSelectedSugIdx(0);
+    },
+  });
 
   // Keyboard shortcuts during Guided Tour
   useEffect(() => {

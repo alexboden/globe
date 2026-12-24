@@ -14,6 +14,7 @@ import {
 import { CONTINENTS, iso2ToFlag, type CountryMeta } from '../data/countries';
 import type { BlitzRecord } from '../game/records';
 import { formatTime, type BlitzDuration, type FeedbackMessage } from '../game/types';
+import { useTypeToFocus } from '../utils/useTypeToFocus';
 
 interface BlitzHudProps {
   pool: CountryMeta[];
@@ -71,6 +72,19 @@ export function BlitzHud({
       inputRef.current?.focus();
     }
   }, [finished, duration]);
+
+  useTypeToFocus({
+    enabled: !finished,
+    inputRef,
+    onChar: (ch) => {
+      const next = inputValue + ch;
+      const instant = onInputChange(next);
+      setInputValue(instant ? '' : next);
+    },
+    onBackspace: () => {
+      setInputValue((prev) => prev.slice(0, -1));
+    },
+  });
 
   // Open drawer automatically when finishing so user can inspect missed countries on the globe
   useEffect(() => {

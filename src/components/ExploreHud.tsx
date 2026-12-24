@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   BookOpen,
@@ -30,6 +30,7 @@ import {
   type EnrichedCountryInfo,
   type ExploreEntity,
 } from '../data/countryInfo';
+import { useTypeToFocus } from '../utils/useTypeToFocus';
 
 interface ExploreHudProps {
   selectedEntity: ExploreEntity | null;
@@ -61,6 +62,20 @@ export function ExploreHud({
   const [loading, setLoading] = useState(false);
   const [expandedExtract, setExpandedExtract] = useState(false);
   const [listMenuOpen, setListMenuOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useTypeToFocus({
+    enabled: true,
+    inputRef: searchInputRef,
+    onChar: (ch) => {
+      setQuery((prev) => prev + ch);
+      setFocused(true);
+    },
+    onBackspace: () => {
+      setQuery((prev) => prev.slice(0, -1));
+      setFocused(true);
+    },
+  });
 
   const territories = useMemo(() => getAllSearchableTerritories(), []);
 
@@ -159,6 +174,7 @@ export function ExploreHud({
         >
           <Search size={16} color="var(--text-muted)" />
           <input
+            ref={searchInputRef}
             type="text"
             className="geo-input"
             style={{ fontSize: 14.5 }}

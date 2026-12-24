@@ -21,6 +21,7 @@ import type {
   GameMode,
   RoundLength,
 } from '../game/types';
+import { useTypeToFocus } from '../utils/useTypeToFocus';
 
 interface QuizHudProps {
   mode: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals'>;
@@ -93,6 +94,20 @@ export function QuizHud({
       setTimeout(() => inputRef.current?.focus(), 30);
     }
   }, [questionIndex, mode, capitalsSubMode, isTypingMode, awaitingNext]);
+
+  // Engage input automatically if user starts typing anywhere (e.g. after spinning the globe)
+  useTypeToFocus({
+    enabled: isTypingMode && !awaitingNext,
+    inputRef,
+    onChar: (ch) => {
+      setInputValue((prev) => prev + ch);
+      setSelectedSugIdx(0);
+    },
+    onBackspace: () => {
+      setInputValue((prev) => prev.slice(0, -1));
+      setSelectedSugIdx(0);
+    },
+  });
 
   // Allow pressing Enter to advance when awaiting next question
   useEffect(() => {
