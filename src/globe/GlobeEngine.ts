@@ -221,13 +221,13 @@ function computeAdaptiveFov(width: number, height: number): number {
   return Math.min(68, 2 * Math.atan(BASE_TAN_HALF_FOV / effectiveAspect) * RAD2DEG);
 }
 
-/** Shift the globe's optical center downward on mobile/narrow viewports to stay clear of the stacked top HUD */
+/** Shift the globe's optical center downward on mobile/narrow viewports to stay clear of the top HUD */
 function computeVerticalOffsetPx(width: number, height: number): number {
   if (width <= 640) {
-    return Math.round(Math.min(110, Math.max(64, height * 0.11)));
+    return Math.round(Math.min(92, Math.max(52, height * 0.088)));
   }
   if (width <= 960) {
-    return Math.round(Math.min(68, Math.max(36, height * 0.068)));
+    return Math.round(Math.min(54, Math.max(28, height * 0.052)));
   }
   return 0;
 }
@@ -803,7 +803,7 @@ export class GlobeEngine {
     this.labelCamDir.copy(this.camera.position).normalize();
     const halfW = this.width * 0.5;
     const halfH = this.height * 0.5;
-    const minLabelY = this.width <= 640 ? 155 : this.width <= 960 ? 120 : 66;
+    const minLabelY = this.width <= 640 ? 120 : this.width <= 960 ? 84 : 66;
 
     // Screen-space collision boxes: [x0, y0, x1, y1]
     const placed: [number, number, number, number][] = [];

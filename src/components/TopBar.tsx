@@ -1,5 +1,8 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   BookmarkPlus,
+  Check,
+  ChevronDown,
   Compass,
   Crosshair,
   Eye,
@@ -39,13 +42,18 @@ interface TopBarProps {
   onToggleSound: () => void;
 }
 
-const MODE_ITEMS: { id: GameMode; label: string; icon: typeof Crosshair }[] = [
-  { id: 'learn', label: 'Learn', icon: GraduationCap },
-  { id: 'pinpoint', label: 'Pinpoint', icon: Crosshair },
-  { id: 'identify', label: 'Identify', icon: Eye },
-  { id: 'capitals', label: 'Capitals', icon: Landmark },
-  { id: 'blitz', label: 'Name All', icon: ListChecks },
-  { id: 'explore', label: 'Explore', icon: Compass },
+const MODE_ITEMS: {
+  id: GameMode;
+  label: string;
+  desc: string;
+  icon: typeof Crosshair;
+}[] = [
+  { id: 'learn', label: 'Learn', desc: 'Spaced repetition & tours', icon: GraduationCap },
+  { id: 'pinpoint', label: 'Pinpoint', desc: 'Click countries on globe', icon: Crosshair },
+  { id: 'identify', label: 'Identify', desc: 'Name highlighted country', icon: Eye },
+  { id: 'capitals', label: 'Capitals', desc: 'Match world capitals', icon: Landmark },
+  { id: 'blitz', label: 'Name All', desc: 'Timed or untimed blitz', icon: ListChecks },
+  { id: 'explore', label: 'Explore', desc: 'Interactive 3D atlas', icon: Compass },
 ];
 
 function getRegionCount(region: RegionFilter): number {
@@ -68,7 +76,31 @@ export function TopBar({
   soundEnabled,
   onToggleSound,
 }: TopBarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const switcherRef = useRef<HTMLDivElement | null>(null);
   const usingCustomList = isCustomListSelection(selection);
+
+  const activeItem = MODE_ITEMS.find((m) => m.id === mode) ?? MODE_ITEMS[1];
+  const ActiveIcon = activeItem.icon;
+
+  // Close mode menu on outside click or Escape
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
 
   return (
     <header className="top-bar">
@@ -79,23 +111,67 @@ export function TopBar({
         <span className="brand-title">MERIDIAN</span>
       </div>
 
-      <nav className="mode-tabs glass-panel hud-interactive" aria-label="Game Modes">
-        {MODE_ITEMS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            className={`mode-tab ${mode === id ? 'active' : ''}`}
-            onClick={() => onModeChange(id)}
-          >
-            <Icon size={15} strokeWidth={2} />
-            <span>{label}</span>
-            {id === 'learn' && srsDueCount > 0 && (
-              <span className="tab-due-badge" title={`${srsDueCount} countries due for review`}>
-                {srsDueCount > 99 ? '99+' : srsDueCount}
-              </span>
-            )}
-          </button>
-        ))}
+      {/* Collapsible Mode Switcher: stays a single clean pill until clicked */}
+      <nav ref={switcherRef} className="mode-switcher hud-interactive" aria-label="Game Modes">
+        <button
+          type="button"
+          className={`mode-switcher-trigger glass-panel ${menuOpen ? 'open' : ''}`}
+          onClick={() => setMenuOpen((o) => !o)}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="Switch game mode"
+        >
+          <ActiveIcon size={15} strokeWidth={2.1} className="mode-trigger-icon" />
+          <span className="mode-trigger-label">{activeItem.label}</span>
+          {mode === 'learn' && srsDueCount > 0 ? (
+            <span className="tab-due-badge">
+              {srsDueCount > 99 ? '99+' : srsDueCount}
+            </span>
+          ) : srsDueCount > 0 ? (
+            <span
+              className="mode-due-dot"
+              title={`${srsDueCount} countries due for spaced-repetition review`}
+            />
+          ) : null}
+          <ChevronDown size={14} className={`mode-trigger-chevron ${menuOpen ? 'open' : ''}`} />
+        </button>
+
+        {menuOpen && (
+          <div className="mode-switcher-menu glass-panel" role="menu">
+            {MODE_ITEMS.map(({ id, label, desc, icon: Icon }) => {
+              const isActive = mode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isActive}
+                  className={`mode-menu-item ${isActive ? 'active' : ''}`}
+                  onClick={() => {
+                    onModeChange(id);
+                    setMenuOpen(false);
+                  }}
+                >
+                  <span className="mode-menu-icon">
+                    <Icon size={15} strokeWidth={2} />
+                  </span>
+                  <span className="mode-menu-copy">
+                    <span className="mode-menu-label">
+                      {label}
+                      {id === 'learn' && srsDueCount > 0 && (
+                        <span className="tab-due-badge">
+                          {srsDueCount > 99 ? '99+' : srsDueCount} due
+                        </span>
+                      )}
+                    </span>
+                    <span className="mode-menu-desc">{desc}</span>
+                  </span>
+                  {isActive && <Check size={14} className="mode-menu-check" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </nav>
 
       <div className="utility-group hud-interactive">
