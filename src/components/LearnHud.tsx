@@ -14,8 +14,10 @@ import {
   MapPin,
   Play,
   RotateCcw,
+  Shuffle,
   SkipForward,
   Sparkles,
+  Target,
   Trash2,
   X,
   XCircle,
@@ -31,9 +33,12 @@ import { COUNTRY_STATS_BY_ISO2 } from '../data/countryStats';
 import {
   SUBREGION_CLUSTERS,
   formatTimeUntilReview,
+  getLearnedCountriesByFilter,
   getMasteryTier,
   getNearbyCountries,
   getSrsPoolStats,
+  type DrillFilter,
+  type LearnBatchSize,
   type LearnRecallStyle,
   type MasteryTier,
   type SrsStore,
@@ -62,16 +67,23 @@ interface LearnHudProps {
   dataset: WorldGeoDataset;
   recallStyle: LearnRecallStyle;
   onRecallStyleChange: (style: LearnRecallStyle) => void;
+  batchSize: LearnBatchSize;
+  onBatchSizeChange: (size: LearnBatchSize) => void;
+  snowballMix: boolean;
+  onSnowballMixChange: (enabled: boolean) => void;
+  drillFilter: DrillFilter;
+  onDrillFilterChange: (filter: DrillFilter) => void;
   // Session metadata
   sessionTitle: string;
-  sessionKind: 'lesson' | 'review';
+  sessionKind: 'lesson' | 'snowball' | 'review' | 'drill';
   // Tour state
   tourCountries: CountryMeta[];
   tourIndex: number;
+  snowballMixCount: number;
   onTourPrev: () => void;
   onTourNext: () => void;
   onTourMarkKnown: (country: CountryMeta) => void;
-  onTourStartPractice: () => void;
+  onTourStartPractice: (includeKnownMix: boolean) => void;
   // Practice state
   activeStepMode: 'pinpoint' | 'identify';
   currentTarget: CountryMeta | null;
@@ -94,6 +106,7 @@ interface LearnHudProps {
   // Hub & navigation actions
   onStartNextLesson: (cluster?: SubregionCluster) => void;
   onStartDueReview: (cluster?: SubregionCluster) => void;
+  onStartDrillKnown: (filter?: DrillFilter) => void;
   onPreviewCluster: (cluster: SubregionCluster) => void;
   onExitSession: () => void;
   onFlyToCountry: (countryId: string) => void;
@@ -116,10 +129,17 @@ export function LearnHud({
   dataset,
   recallStyle,
   onRecallStyleChange,
+  batchSize,
+  onBatchSizeChange,
+  snowballMix,
+  onSnowballMixChange,
+  drillFilter,
+  onDrillFilterChange,
   sessionTitle,
   sessionKind,
   tourCountries,
   tourIndex,
+  snowballMixCount,
   onTourPrev,
   onTourNext,
   onTourMarkKnown,
@@ -143,6 +163,7 @@ export function LearnHud({
   sessionSummary,
   onStartNextLesson,
   onStartDueReview,
+  onStartDrillKnown,
   onPreviewCluster,
   onExitSession,
   onFlyToCountry,
@@ -158,6 +179,24 @@ export function LearnHud({
 
   const now = Date.now();
   const poolStats = useMemo(() => getSrsPoolStats(pool, srsStore, now), [pool, srsStore, now]);
+  const learnedTotalCount =
+    poolStats.learningCount + poolStats.familiarCount + poolStats.masteredCount;
+
+  const drillMatchesCount = useMemo(
+    () => getLearnedCountriesByFilter(pool, srsStore, drillFilter, now).length,
+    [pool, srsStore, drillFilter, now],
+  );
+
+  const effectiveNewBatchCount = useMemo(() => {
+    if (poolStats.newCount === 0) {
+      return batchSize === 'all' ? poolStats.total : Math.min(batchSize, poolStats.total);
+    }
+    if (batchSize === 'all') return Math.min(20, poolStats.newCount);
+    return Math.min(batchSize, poolStats.newCount);
+  }, [batchSize, poolStats.newCount, poolStats.total]);
+
+  const effectiveDrillCount =
+    batchSize === 'all' ? drillMatchesCount : Math.min(batchSize, drillMatchesCount);
 
   const visibleClusters = useMemo(() => {
     if (isCustomListSelection(selection)) return [];
@@ -195,7 +234,7 @@ export function LearnHud({
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'ArrowRight' || e.key === 'Enter') {
         e.preventDefault();
-        if (tourIndex >= tourCountries.length - 1) onTourStartPractice();
+        if (tourIndex >= tourCountries.length - 1) onTourStartPractice(snowballMix && snowballMixCount > 0);
         else onTourNext();
       } else if (e.key === 'ArrowLeft' && tourIndex > 0) {
         e.preventDefault();
@@ -204,7 +243,7 @@ export function LearnHud({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [phase, tourIndex, tourCountries.length, onTourNext, onTourPrev, onTourStartPractice]);
+  }, [phase, tourIndex, tourCountries.length, snowballMix, snowballMixCount, onTourNext, onTourPrev, onTourStartPractice]);
 
   // Enter to advance when awaiting next practice item
   useEffect(() => {
@@ -262,10 +301,13 @@ export function LearnHud({
     const masteredPct = poolStats.total > 0 ? (poolStats.masteredCount / poolStats.total) * 100 : 0;
     const familiarPct = poolStats.total > 0 ? (poolStats.familiarCount / poolStats.total) * 100 : 0;
     const learningPct = poolStats.total > 0 ? (poolStats.learningCount / poolStats.total) * 100 : 0;
+    const useSnowballLabel = snowballMix && learnedTotalCount > 0 && poolStats.newCount > 0;
     const nextBatchLabel =
       poolStats.newCount > 0
-        ? `Learn Next ${Math.min(5, poolStats.newCount)}`
-        : `Practice ${Math.min(5, poolStats.total)}`;
+        ? useSnowballLabel
+          ? `Learn +${effectiveNewBatchCount} (Mix)`
+          : `Learn Next ${effectiveNewBatchCount}`
+        : `Practice ${effectiveNewBatchCount}`;
 
     return (
       <aside
@@ -341,35 +383,114 @@ export function LearnHud({
             style={{ flex: 1 }}
             onClick={() => onStartNextLesson()}
             disabled={pool.length === 0}
+            title={
+              useSnowballLabel
+                ? 'Tour new countries, then recall them mixed with ones you already know'
+                : 'Guided tour + recall of new countries'
+            }
           >
             <Play size={14} />
             <span>{nextBatchLabel}</span>
           </button>
+          {learnedTotalCount > 0 && (
+            <button
+              type="button"
+              className="btn btn-teal-soft"
+              style={{ flex: '1 1 100%' }}
+              onClick={() => onStartDrillKnown()}
+              disabled={effectiveDrillCount === 0}
+              title="Drill already-learned countries right now (ignores SRS timers)"
+            >
+              <Target size={14} />
+              <span>
+                Drill{' '}
+                {drillFilter === 'all-learned'
+                  ? 'Learned'
+                  : drillFilter.charAt(0).toUpperCase() + drillFilter.slice(1)}{' '}
+                ({effectiveDrillCount})
+              </span>
+            </button>
+          )}
         </div>
 
-        {/* Recall Mode Selector */}
-        <div className="learn-style-row">
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.07em' }}>
-            Recall
-          </span>
-          <div className="segmented-control" role="group" aria-label="Recall quiz style">
-            {(
-              [
-                ['mixed', 'Adaptive'],
-                ['pinpoint', 'Pinpoint'],
-                ['identify', 'Identify'],
-              ] as [LearnRecallStyle, string][]
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={`seg-btn ${recallStyle === id ? 'active' : ''}`}
-                onClick={() => onRecallStyleChange(id)}
-              >
-                {label}
-              </button>
-            ))}
+        {/* Recall Style, Batch Size & Snowball / Drill Filters */}
+        <div className="learn-controls-stack">
+          <div className="learn-style-row">
+            <span className="learn-control-label">Recall</span>
+            <div className="segmented-control" role="group" aria-label="Recall quiz style">
+              {(
+                [
+                  ['mixed', 'Adaptive'],
+                  ['pinpoint', 'Pinpoint'],
+                  ['identify', 'Identify'],
+                ] as [LearnRecallStyle, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`seg-btn ${recallStyle === id ? 'active' : ''}`}
+                  onClick={() => onRecallStyleChange(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
+
+          <div className="learn-style-row">
+            <span className="learn-control-label">Batch</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div className="segmented-control" role="group" aria-label="Session batch size">
+                {([5, 10, 'all'] as LearnBatchSize[]).map((sz) => (
+                  <button
+                    key={String(sz)}
+                    type="button"
+                    className={`seg-btn ${batchSize === sz ? 'active' : ''}`}
+                    onClick={() => onBatchSizeChange(sz)}
+                  >
+                    {sz === 'all' ? 'All' : sz}
+                  </button>
+                ))}
+              </div>
+
+              {learnedTotalCount > 0 && poolStats.newCount > 0 && (
+                <button
+                  type="button"
+                  className={`snowball-toggle-btn ${snowballMix ? 'active' : ''}`}
+                  onClick={() => onSnowballMixChange(!snowballMix)}
+                  title="Snowball mode: mix previously learned countries into recall after each tour"
+                >
+                  <Shuffle size={11} />
+                  <span>Mix</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {learnedTotalCount > 0 && (
+            <div className="learn-style-row">
+              <span className="learn-control-label">Drill</span>
+              <div className="segmented-control" role="group" aria-label="Drill mastery tier filter">
+                {(
+                  [
+                    ['all-learned', 'All'],
+                    ['learning', 'Learning'],
+                    ['familiar', 'Familiar'],
+                    ['mastered', 'Mastered'],
+                  ] as [DrillFilter, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`seg-btn ${drillFilter === id ? 'active' : ''}`}
+                    onClick={() => onDrillFilterChange(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Subregion Roadmap */}
@@ -563,10 +684,38 @@ export function LearnHud({
                 <span>Know it</span>
               </button>
               {isLast ? (
-                <button type="button" className="btn btn-primary" onClick={onTourStartPractice}>
-                  <span>Start Recall</span>
-                  <ArrowRight size={14} />
-                </button>
+                snowballMix && snowballMixCount > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => onTourStartPractice(false)}
+                      title="Quiz only the countries from this tour"
+                    >
+                      <span>Just {tourCountries.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => onTourStartPractice(true)}
+                      title={`Snowball recall: ${tourCountries.length} new + ${snowballMixCount} previously learned`}
+                    >
+                      <Shuffle size={13} />
+                      <span>
+                        Recall ({tourCountries.length}+{snowballMixCount})
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onTourStartPractice(false)}
+                  >
+                    <span>Start Recall</span>
+                    <ArrowRight size={14} />
+                  </button>
+                )
               ) : (
                 <button type="button" className="btn btn-primary" onClick={onTourNext}>
                   <span>Next</span>
@@ -616,7 +765,13 @@ export function LearnHud({
             <div className="prompt-meta-row">
               <span className="prompt-kicker">
                 {isTypingMode ? <Eye size={13} /> : <Crosshair size={13} />}
-                {sessionKind === 'review' ? 'SRS Review' : `Practice · ${sessionTitle}`}
+                {sessionKind === 'review'
+                  ? 'SRS Review'
+                  : sessionKind === 'drill'
+                    ? `Drill · ${sessionTitle}`
+                    : sessionKind === 'snowball'
+                      ? `Snowball · ${sessionTitle}`
+                      : `Practice · ${sessionTitle}`}
                 {isRequeuedItem && <span className="requeue-tag">Retry</span>}
               </span>
 
@@ -826,7 +981,13 @@ export function LearnHud({
         </div>
         <div>
           <h2 className="summary-title">
-            {sessionKind === 'review' ? 'Review Complete' : 'Lesson Complete'}
+            {sessionKind === 'review'
+              ? 'Review Complete'
+              : sessionKind === 'drill'
+                ? 'Drill Complete'
+                : sessionKind === 'snowball'
+                  ? 'Snowball Complete'
+                  : 'Lesson Complete'}
           </h2>
           <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
             {sessionTitle}
@@ -902,19 +1063,32 @@ export function LearnHud({
             <span>Review Due ({poolStats.dueCount})</span>
           </button>
         )}
-        <button
-          type="button"
-          className={`btn ${poolStats.dueCount === 0 ? 'btn-primary' : ''}`}
-          style={{ flex: 1 }}
-          onClick={() => onStartNextLesson()}
-        >
-          <Play size={15} />
-          <span>
-            {poolStats.newCount > 0
-              ? `Learn Next ${Math.min(5, poolStats.newCount)}`
-              : 'Practice Next 5'}
-          </span>
-        </button>
+        {poolStats.newCount > 0 && (
+          <button
+            type="button"
+            className={`btn ${poolStats.dueCount === 0 ? 'btn-primary' : ''}`}
+            style={{ flex: 1 }}
+            onClick={() => onStartNextLesson()}
+          >
+            <Play size={15} />
+            <span>
+              {snowballMix && learnedTotalCount > 0
+                ? `Learn +${effectiveNewBatchCount} (Mix)`
+                : `Learn Next ${effectiveNewBatchCount}`}
+            </span>
+          </button>
+        )}
+        {learnedTotalCount > 0 && effectiveDrillCount > 0 && (
+          <button
+            type="button"
+            className={`btn ${poolStats.dueCount === 0 && poolStats.newCount === 0 ? 'btn-primary' : 'btn-teal-soft'}`}
+            style={{ flex: 1 }}
+            onClick={() => onStartDrillKnown()}
+          >
+            <Target size={15} />
+            <span>Drill Known ({effectiveDrillCount})</span>
+          </button>
+        )}
         <button type="button" className="btn" style={{ flex: '1 1 100%' }} onClick={onExitSession}>
           <RotateCcw size={14} />
           <span>Back to Roadmap</span>

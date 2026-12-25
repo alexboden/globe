@@ -6,6 +6,8 @@ const SRS_STORAGE_KEY = 'meridian_srs_v1';
 export type MasteryTier = 'new' | 'learning' | 'familiar' | 'mastered';
 export type SrsQuality = 'again' | 'hard' | 'good' | 'easy';
 export type LearnRecallStyle = 'pinpoint' | 'identify' | 'mixed';
+export type LearnBatchSize = 5 | 10 | 'all';
+export type DrillFilter = 'all-learned' | 'learning' | 'familiar' | 'mastered';
 
 export interface SrsCard {
   countryId: string;
@@ -484,6 +486,94 @@ export function pickNextLearnBatch(
   });
 
   return orderCountriesGeographically(ranked.slice(0, batchSize), dataset);
+}
+
+/** Return learned countries in `pool` matching the selected mastery filter, weakest & least-recent first */
+export function getLearnedCountriesByFilter(
+  pool: CountryMeta[],
+  store: SrsStore,
+  filter: DrillFilter,
+  now = Date.now(),
+): CountryMeta[] {
+  const matched = pool.filter((c) => {
+    const tier = getMasteryTier(store.cards[c.id]);
+    if (tier === 'new') return false;
+    if (filter === 'all-learned') return true;
+    return tier === filter;
+  });
+
+  return matched.sort((a, b) => {
+    const ca = store.cards[a.id];
+    const cb = store.cards[b.id];
+    const dueA = isCardDue(ca, now) ? 0 : 1;
+    const dueB = isCardDue(cb, now) ? 0 : 1;
+    if (dueA !== dueB) return dueA - dueB;
+    const boxA = ca?.box ?? 0;
+    const boxB = cb?.box ?? 0;
+    if (boxA !== boxB) return boxA - boxB;
+    return (ca?.lastReviewedAt ?? 0) - (cb?.lastReviewedAt ?? 0);
+  });
+}
+
+/** Pick an anytime drill batch of already-learned countries (ignoring SRS timers) */
+export function pickDrillKnownBatch(
+  pool: CountryMeta[],
+  store: SrsStore,
+  filter: DrillFilter,
+  batchSize: LearnBatchSize,
+  now = Date.now(),
+  excludeIds?: Set<string>,
+): CountryMeta[] {
+  const allMatching = getLearnedCountriesByFilter(pool, store, filter, now);
+  if (allMatching.length === 0) return [];
+  if (batchSize === 'all' || allMatching.length <= batchSize) return allMatching;
+
+  const hasAlternatives = Boolean(excludeIds && allMatching.some((c) => !excludeIds.has(c.id)));
+  const candidates =
+    hasAlternatives && excludeIds ? allMatching.filter((c) => !excludeIds.has(c.id)) : allMatching;
+
+  return candidates.slice(0, batchSize);
+}
+
+/**
+ * Pick previously-learned countries to interleave into a Snowball recall session alongside `newBatch`.
+ * Prioritizes same subregion -> same continent -> due/weakest -> least recently reviewed.
+ */
+export function pickSnowballMixCountries(
+  pool: CountryMeta[],
+  newBatch: CountryMeta[],
+  store: SrsStore,
+  maxMixCount: number,
+  now = Date.now(),
+): CountryMeta[] {
+  if (maxMixCount <= 0) return [];
+  const newIds = new Set(newBatch.map((c) => c.id));
+  const newSubregions = new Set(newBatch.map((c) => c.subregion));
+  const newContinents = new Set(newBatch.map((c) => c.continent));
+
+  const learnedCandidates = pool.filter(
+    (c) => !newIds.has(c.id) && getMasteryTier(store.cards[c.id]) !== 'new',
+  );
+  if (learnedCandidates.length === 0) return [];
+
+  const ranked = [...learnedCandidates].sort((a, b) => {
+    const subA = newSubregions.has(a.subregion) ? 0 : newContinents.has(a.continent) ? 1 : 2;
+    const subB = newSubregions.has(b.subregion) ? 0 : newContinents.has(b.continent) ? 1 : 2;
+    if (subA !== subB) return subA - subB;
+
+    const ca = store.cards[a.id];
+    const cb = store.cards[b.id];
+    const dueA = isCardDue(ca, now) ? 0 : 1;
+    const dueB = isCardDue(cb, now) ? 0 : 1;
+    if (dueA !== dueB) return dueA - dueB;
+
+    const boxA = ca?.box ?? 0;
+    const boxB = cb?.box ?? 0;
+    if (boxA !== boxB) return boxA - boxB;
+    return (ca?.lastReviewedAt ?? 0) - (cb?.lastReviewedAt ?? 0);
+  });
+
+  return ranked.slice(0, maxMixCount);
 }
 
 /** Find the 3 nearest neighboring sovereign countries for spatial anchoring during Guided Tour */

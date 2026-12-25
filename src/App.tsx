@@ -53,8 +53,12 @@ import {
   isCardDue,
   loadSrsStore,
   markCountryAsKnown,
+  pickDrillKnownBatch,
   pickNextLearnBatch,
+  pickSnowballMixCountries,
   qualityFromAttempt,
+  type DrillFilter,
+  type LearnBatchSize,
   type LearnRecallStyle,
   type SrsStore,
   type SubregionCluster,
@@ -162,7 +166,12 @@ export default function App() {
   const lastLearnBatchIdsRef = useRef<Set<string>>(new Set());
   const [learnPhase, setLearnPhase] = useState<LearnPhase>('hub');
   const [learnRecallStyle, setLearnRecallStyle] = useState<LearnRecallStyle>('mixed');
-  const [learnSessionKind, setLearnSessionKind] = useState<'lesson' | 'review'>('lesson');
+  const [learnBatchSize, setLearnBatchSize] = useState<LearnBatchSize>(5);
+  const [learnSnowballMix, setLearnSnowballMix] = useState<boolean>(true);
+  const [learnDrillFilter, setLearnDrillFilter] = useState<DrillFilter>('all-learned');
+  const [learnSessionKind, setLearnSessionKind] = useState<
+    'lesson' | 'snowball' | 'review' | 'drill'
+  >('lesson');
   const [learnSessionTitle, setLearnSessionTitle] = useState('');
   const [learnActiveCluster, setLearnActiveCluster] = useState<SubregionCluster | null>(null);
   const [learnTourCountries, setLearnTourCountries] = useState<CountryMeta[]>([]);
@@ -756,7 +765,11 @@ export default function App() {
   );
 
   const startLearnPracticeBatch = useCallback(
-    (countries: CountryMeta[], kind: 'lesson' | 'review', titleOverride?: string) => {
+    (
+      countries: CountryMeta[],
+      kind: 'lesson' | 'snowball' | 'review' | 'drill',
+      titleOverride?: string,
+    ) => {
       clearTimers();
       if (countries.length === 0) {
         setLearnPhase('hub');
@@ -827,11 +840,18 @@ export default function App() {
       const sourcePool = effectiveCluster ? effectiveCluster.countries : pool;
       if (sourcePool.length === 0) return;
 
+      const effectiveBatchCount =
+        learnBatchSize === 'all'
+          ? effectiveCluster
+            ? effectiveCluster.countries.length
+            : 20
+          : learnBatchSize;
+
       const batch = pickNextLearnBatch(
         sourcePool,
         latestStore,
         dataset,
-        5,
+        effectiveBatchCount,
         Date.now(),
         lastLearnBatchIdsRef.current,
       );
@@ -856,13 +876,14 @@ export default function App() {
         setTimeout(() => globeRef.current?.flyToCountry(batch[0].id, 780), 50);
       }
     },
-    [clearTimers, learnActiveCluster, pool, dataset, selectionLabel],
+    [clearTimers, learnActiveCluster, learnBatchSize, pool, dataset, selectionLabel],
   );
 
   const startLearnDueReview = useCallback(
     (cluster?: SubregionCluster) => {
       const sourcePool = cluster ? cluster.countries : pool;
-      const due = getDueCountries(sourcePool, srsStoreRef.current).slice(0, 12);
+      const allDue = getDueCountries(sourcePool, srsStoreRef.current);
+      const due = learnBatchSize === 'all' ? allDue : allDue.slice(0, learnBatchSize);
       if (due.length === 0) {
         showToast('info', 'All caught up — no cards due right now!', undefined, 2200);
         return;
@@ -872,7 +893,52 @@ export default function App() {
       const title = cluster ? `${cluster.name} Review` : `${selectionLabel} Review`;
       startLearnPracticeBatch(due, 'review', title);
     },
-    [pool, selectionLabel, showToast, startLearnPracticeBatch],
+    [pool, learnBatchSize, selectionLabel, showToast, startLearnPracticeBatch],
+  );
+
+  const startLearnDrillKnown = useCallback(
+    (filterOverride?: DrillFilter) => {
+      const activeFilter = filterOverride ?? learnDrillFilter;
+      const batch = pickDrillKnownBatch(
+        pool,
+        srsStoreRef.current,
+        activeFilter,
+        learnBatchSize,
+        Date.now(),
+        lastLearnBatchIdsRef.current,
+      );
+      if (batch.length === 0) {
+        showToast('info', 'No learned countries match that filter yet', undefined, 2000);
+        return;
+      }
+      lastLearnBatchIdsRef.current = new Set(batch.map((c) => c.id));
+      setLearnActiveCluster(null);
+      setLearnSummaryMap({});
+      const filterLabel =
+        activeFilter === 'all-learned'
+          ? 'Learned'
+          : activeFilter.charAt(0).toUpperCase() + activeFilter.slice(1);
+      startLearnPracticeBatch(batch, 'drill', `${selectionLabel} · ${filterLabel}`);
+    },
+    [pool, learnDrillFilter, learnBatchSize, selectionLabel, showToast, startLearnPracticeBatch],
+  );
+
+  const handleLearnTourStartPractice = useCallback(
+    (includeKnownMix: boolean) => {
+      if (!includeKnownMix) {
+        startLearnPracticeBatch(learnTourCountries, 'lesson');
+        return;
+      }
+      const maxMix = Math.min(10, Math.max(5, learnTourCountries.length));
+      const mix = pickSnowballMixCountries(pool, learnTourCountries, srsStoreRef.current, maxMix);
+      if (mix.length === 0) {
+        startLearnPracticeBatch(learnTourCountries, 'lesson');
+        return;
+      }
+      const combined = [...learnTourCountries, ...mix];
+      startLearnPracticeBatch(combined, 'snowball', `${learnSessionTitle} + ${mix.length} Known`);
+    },
+    [learnTourCountries, pool, learnSessionTitle, startLearnPracticeBatch],
   );
 
   const handleLearnTourPrev = useCallback(() => {
@@ -1705,6 +1771,12 @@ export default function App() {
     [srsStore],
   );
 
+  const learnSnowballMixCount = useMemo(() => {
+    if (learnPhase !== 'tour' || learnTourCountries.length === 0) return 0;
+    const maxMix = Math.min(10, Math.max(5, learnTourCountries.length));
+    return pickSnowballMixCountries(pool, learnTourCountries, srsStore, maxMix).length;
+  }, [learnPhase, learnTourCountries, pool, srsStore]);
+
   return (
     <main className={`app-shell theme-${theme}`}>
       {/* Full-viewport Interactive 3D Globe */}
@@ -1855,14 +1927,21 @@ export default function App() {
             dataset={dataset}
             recallStyle={learnRecallStyle}
             onRecallStyleChange={setLearnRecallStyle}
+            batchSize={learnBatchSize}
+            onBatchSizeChange={setLearnBatchSize}
+            snowballMix={learnSnowballMix}
+            onSnowballMixChange={setLearnSnowballMix}
+            drillFilter={learnDrillFilter}
+            onDrillFilterChange={setLearnDrillFilter}
             sessionTitle={learnSessionTitle}
             sessionKind={learnSessionKind}
             tourCountries={learnTourCountries}
             tourIndex={learnTourIndex}
+            snowballMixCount={learnSnowballMixCount}
             onTourPrev={handleLearnTourPrev}
             onTourNext={handleLearnTourNext}
             onTourMarkKnown={handleLearnTourMarkKnown}
-            onTourStartPractice={() => startLearnPracticeBatch(learnTourCountries, 'lesson')}
+            onTourStartPractice={handleLearnTourStartPractice}
             activeStepMode={learnPracticeQueue[0]?.stepMode ?? 'pinpoint'}
             currentTarget={learnPracticeQueue[0]?.country ?? null}
             clearedCount={learnClearedIds.size}
@@ -1885,6 +1964,7 @@ export default function App() {
             sessionSummary={Object.values(learnSummaryMap)}
             onStartNextLesson={(cluster) => startLearnLesson(cluster)}
             onStartDueReview={(cluster) => startLearnDueReview(cluster)}
+            onStartDrillKnown={(filter) => startLearnDrillKnown(filter)}
             onPreviewCluster={(cluster) => {
               const cam = computeCameraForCountries(cluster.countries, dataset);
               globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 720);
