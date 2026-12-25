@@ -420,9 +420,9 @@ export function LearnHud({
             <div className="segmented-control" role="group" aria-label="Recall quiz style">
               {(
                 [
-                  ['mixed', 'Adaptive'],
+                  ['mixed', 'Mix (Both)'],
                   ['pinpoint', 'Pinpoint'],
-                  ['identify', 'Identify'],
+                  ['identify', 'Name It'],
                 ] as [LearnRecallStyle, string][]
               ).map(([id, label]) => (
                 <button
@@ -820,12 +820,12 @@ export function LearnHud({
                   ) : (
                     <>
                       <h1 className="prompt-target-text">
-                        {awaitingNext ? currentTarget.name : 'Which country is highlighted?'}
+                        {awaitingNext ? currentTarget.name : 'Name this highlighted country'}
                       </h1>
                       <div className="prompt-subtext">
                         {awaitingNext
                           ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
-                          : 'Type the country name below'}
+                          : 'Start typing anywhere to answer'}
                       </div>
                     </>
                   )}

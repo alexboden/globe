@@ -177,7 +177,7 @@ export default function App() {
   const [learnTourCountries, setLearnTourCountries] = useState<CountryMeta[]>([]);
   const [learnTourIndex, setLearnTourIndex] = useState(0);
   const [learnPracticeQueue, setLearnPracticeQueue] = useState<
-    { country: CountryMeta; isRequeue: boolean; stepMode: 'pinpoint' | 'identify' }[]
+    { stepId: string; country: CountryMeta; isRequeue: boolean; stepMode: 'pinpoint' | 'identify' }[]
   >([]);
   const [learnClearedIds, setLearnClearedIds] = useState<Set<string>>(() => new Set());
   const [learnBatchTotal, setLearnBatchTotal] = useState(0);
@@ -191,8 +191,9 @@ export default function App() {
   const [learnLastWasCorrect, setLearnLastWasCorrect] = useState<boolean | null>(null);
   const learnFirstPassLoggedRef = useRef<Set<string>>(new Set());
   const learnPendingRequeueRef = useRef(false);
+  const learnBatchCountriesRef = useRef<CountryMeta[]>([]);
   const learnQueueRef = useRef<
-    { country: CountryMeta; isRequeue: boolean; stepMode: 'pinpoint' | 'identify' }[]
+    { stepId: string; country: CountryMeta; isRequeue: boolean; stepMode: 'pinpoint' | 'identify' }[]
   >([]);
   learnQueueRef.current = learnPracticeQueue;
 
@@ -753,17 +754,6 @@ export default function App() {
   );
 
   // ==================== LEARN / SPACED REPETITION HANDLERS ====================
-  const resolveStepModeForCountry = useCallback(
-    (countryId: string, style: LearnRecallStyle, store: SrsStore): 'pinpoint' | 'identify' => {
-      if (style === 'pinpoint') return 'pinpoint';
-      if (style === 'identify') return 'identify';
-      const card = store.cards[countryId];
-      // Adaptive: recognition (Pinpoint) for New/Learning boxes 0-1, production (Identify) for Familiar+ boxes 2+
-      return card && card.box >= 2 ? 'identify' : 'pinpoint';
-    },
-    [],
-  );
-
   const startLearnPracticeBatch = useCallback(
     (
       countries: CountryMeta[],
@@ -776,20 +766,77 @@ export default function App() {
         return;
       }
 
-      const shuffled = shuffleArray(countries);
-      const q = shuffled.map((c) => ({
-        country: c,
-        isRequeue: false,
-        stepMode: resolveStepModeForCountry(c.id, learnRecallStyle, srsStoreRef.current),
-      }));
+      const store = srsStoreRef.current;
+      let q: {
+        stepId: string;
+        country: CountryMeta;
+        isRequeue: boolean;
+        stepMode: 'pinpoint' | 'identify';
+      }[] = [];
 
+      if (learnRecallStyle === 'pinpoint') {
+        q = shuffleArray(countries).map((c) => ({
+          stepId: `${c.id}:pinpoint`,
+          country: c,
+          isRequeue: false,
+          stepMode: 'pinpoint' as const,
+        }));
+      } else if (learnRecallStyle === 'identify') {
+        q = shuffleArray(countries).map((c) => ({
+          stepId: `${c.id}:identify`,
+          country: c,
+          isRequeue: false,
+          stepMode: 'identify' as const,
+        }));
+      } else if (kind === 'lesson') {
+        // Two-stage mastery for fresh guided lessons:
+        // Stage 1: Pinpoint each country on the globe -> Stage 2: Globe flies to each country and asks you to name it!
+        const stage1 = shuffleArray(countries).map((c) => ({
+          stepId: `${c.id}:pinpoint`,
+          country: c,
+          isRequeue: false,
+          stepMode: 'pinpoint' as const,
+        }));
+        const stage2 = shuffleArray(countries).map((c) => ({
+          stepId: `${c.id}:identify`,
+          country: c,
+          isRequeue: false,
+          stepMode: 'identify' as const,
+        }));
+        q = [...stage1, ...stage2];
+      } else {
+        // Snowball / Review / Drill in Mix mode: combine both Pinpoint and Name It (Identify),
+        // favoring Identify for Familiar+ (box >= 2) while guaranteeing at least half are Name It!
+        const shuffled = shuffleArray(countries);
+        const identifyIds = new Set<string>();
+        for (const c of shuffled) {
+          const card = store.cards[c.id];
+          if (card && card.box >= 2) identifyIds.add(c.id);
+        }
+        const targetIdentifyCount = Math.max(1, Math.ceil(shuffled.length / 2));
+        for (const c of shuffled) {
+          if (identifyIds.size >= targetIdentifyCount) break;
+          identifyIds.add(c.id);
+        }
+        q = shuffled.map((c) => {
+          const stepMode: 'pinpoint' | 'identify' = identifyIds.has(c.id) ? 'identify' : 'pinpoint';
+          return {
+            stepId: `${c.id}:${stepMode}`,
+            country: c,
+            isRequeue: false,
+            stepMode,
+          };
+        });
+      }
+
+      learnBatchCountriesRef.current = countries;
       learnFirstPassLoggedRef.current = new Set();
       learnPendingRequeueRef.current = false;
       setLearnSessionKind(kind);
       if (titleOverride) setLearnSessionTitle(titleOverride);
       setLearnPracticeQueue(q);
       setLearnClearedIds(new Set());
-      setLearnBatchTotal(countries.length);
+      setLearnBatchTotal(q.length);
       setLearnSessionColors({});
       setLearnAttemptsUsed(0);
       setLearnHintLevel(0);
@@ -818,7 +865,7 @@ export default function App() {
         setTimeout(() => globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 760), 50);
       }
     },
-    [clearTimers, resolveStepModeForCountry, learnRecallStyle, dataset],
+    [clearTimers, learnRecallStyle, dataset],
   );
 
   const startLearnLesson = useCallback(
@@ -1024,6 +1071,14 @@ export default function App() {
     const nextItem = nextQueue[0];
     if (nextItem.stepMode === 'identify') {
       globeRef.current?.flyToCountry(nextItem.country.id, 740);
+    } else if (current.stepMode === 'identify') {
+      // Smoothly pull back to frame the batch/region when transitioning from Identify -> Pinpoint
+      const batchCountries = learnBatchCountriesRef.current;
+      const cam =
+        batchCountries.length > 0 && batchCountries.length < COUNTRIES.length
+          ? computeCameraForCountries(batchCountries, dataset)
+          : getCameraForSelection(poolSelection, customLists);
+      globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 740);
     }
   }, [clearTimers, learnActiveCluster, pool, dataset, poolSelection, customLists, getCameraForSelection]);
 
@@ -1066,7 +1121,7 @@ export default function App() {
         learnPendingRequeueRef.current = false;
         setLearnClearedIds((prev) => {
           const next = new Set(prev);
-          next.add(country.id);
+          next.add(activeItem.stepId);
           return next;
         });
         setLearnSessionColors((prev) => ({
@@ -1701,7 +1756,10 @@ export default function App() {
           sub: tier === 'new' ? 'New' : `${tierLabel} · ${dueLabel}`,
         };
       }
-      if (learnClearedIds.has(c.id)) {
+      const stillPendingInQueue = learnPracticeQueue.some((item) => item.country.id === c.id);
+      const anyStepCleared =
+        learnClearedIds.has(`${c.id}:pinpoint`) || learnClearedIds.has(`${c.id}:identify`);
+      if (anyStepCleared && !stillPendingInQueue) {
         return {
           flag: iso2ToFlag(c.iso2),
           label: c.name,
@@ -1736,7 +1794,7 @@ export default function App() {
       }
     }
     return null;
-  }, [hoverInfo.feature, mode, blitzFoundIds, blitzFinished, results, learnPhase, srsStore, learnClearedIds]);
+  }, [hoverInfo.feature, mode, blitzFoundIds, blitzFinished, results, learnPhase, srsStore, learnClearedIds, learnPracticeQueue]);
 
   const correctQuizCount = useMemo(() => results.filter((r) => r.correct).length, [results]);
   const firstTryQuizCount = useMemo(
