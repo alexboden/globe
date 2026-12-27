@@ -38,7 +38,9 @@ import {
   getWikipediaUrl,
   type EnrichedCountryInfo,
 } from '../data/countryInfo';
+import type { CountryFact } from '../data/countryFacts';
 import { COUNTRY_STATS_BY_ISO2 } from '../data/countryStats';
+import { FACT_CATEGORY_LABELS, pickRandomCountryFact } from './FactCard';
 import {
   LEARNING_CONTINENT_ORDER,
   SUBREGION_CLUSTERS,
@@ -207,6 +209,10 @@ export function LearnHud({
     info: EnrichedCountryInfo;
   } | null>(null);
   const [wikiLoading, setWikiLoading] = useState(false);
+  const [asideFactState, setAsideFactState] = useState<{
+    countryId: string;
+    fact: CountryFact;
+  } | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   // Country whose Wikipedia summary should be shown to aid memory:
@@ -225,6 +231,13 @@ export function LearnHud({
     if (!activeWikiCountry) {
       setWikiLoading(false);
       return;
+    }
+
+    const pickedFact = pickRandomCountryFact(activeWikiCountry.iso2);
+    if (pickedFact) {
+      setAsideFactState({ countryId: activeWikiCountry.id, fact: pickedFact });
+    } else {
+      setAsideFactState(null);
     }
 
     const controller = new AbortController();
@@ -255,6 +268,11 @@ export function LearnHud({
   const activeWikiInfo =
     activeWikiCountry && wikiState?.countryId === activeWikiCountry.id ? wikiState.info : null;
 
+  const activeAsideFact =
+    activeWikiCountry && asideFactState?.countryId === activeWikiCountry.id
+      ? asideFactState.fact
+      : null;
+
   const renderWikiAside = (country: CountryMeta) => {
     const wikiUrl =
       activeWikiInfo?.wikiUrl ?? getWikipediaUrl(countryToExploreEntity(country).wikiTitle);
@@ -284,6 +302,32 @@ export function LearnHud({
             {stats?.languages && stats.languages.length > 0 && (
               <span className="hint-pill">{stats.languages.slice(0, 2).join(', ')}</span>
             )}
+          </div>
+        )}
+
+        {activeAsideFact && (
+          <div className="inline-fact-block">
+            <div className="inline-fact-top">
+              <span className={`fact-cat-pill cat-${activeAsideFact.category}`}>
+                {FACT_CATEGORY_LABELS[activeAsideFact.category]}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost fact-icon-btn"
+                onClick={() => {
+                  const next = pickRandomCountryFact(country.iso2, activeAsideFact.text);
+                  if (next) setAsideFactState({ countryId: country.id, fact: next });
+                }}
+                title="Another fun fact"
+                aria-label="Another fun fact"
+              >
+                <Shuffle size={12} />
+              </button>
+            </div>
+            <p className="inline-fact-text">
+              <Sparkles size={11} className="fact-sparkle-icon" />
+              {activeAsideFact.text}
+            </p>
           </div>
         )}
 

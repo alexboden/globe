@@ -108,7 +108,7 @@ export function TopBar({
         <div className="brand-mark">
           <Globe2 size={15} strokeWidth={2.2} />
         </div>
-        <span className="brand-title">MERIDIAN</span>
+        <span className="brand-title">GLOBE</span>
       </div>
 
       {/* Collapsible Mode Switcher: stays a single clean pill until clicked */}

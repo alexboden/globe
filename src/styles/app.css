@@ -2670,6 +2670,173 @@ body,
   }
 }
 
+/* ==================== COUNTRY FACT CARDS ==================== */
+.fact-toast-card {
+  position: absolute;
+  left: 20px;
+  bottom: 72px;
+  width: min(332px, calc(100vw - 40px));
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  z-index: 16;
+  animation: toastSlideIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fact-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fact-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.fact-card-flag {
+  font-size: 20px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.fact-card-country {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fact-card-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.fact-icon-btn {
+  padding: 4px !important;
+  color: var(--text-muted);
+}
+
+.fact-icon-btn:hover {
+  color: var(--text-primary);
+}
+
+.fact-card-text,
+.inline-fact-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  user-select: text;
+}
+
+.fact-sparkle-icon {
+  display: inline-block;
+  vertical-align: -1px;
+  margin-right: 5px;
+  color: var(--accent-gold);
+}
+
+.inline-fact-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: rgba(245, 166, 35, 0.07);
+  border: 1px solid rgba(245, 166, 35, 0.22);
+}
+
+.inline-fact-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.fact-cat-pill {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+}
+
+.fact-cat-pill.cat-geography {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.34);
+  color: #bae6fd;
+}
+
+.fact-cat-pill.cat-history {
+  background: rgba(245, 166, 35, 0.16);
+  border-color: rgba(245, 166, 35, 0.36);
+  color: #fde3b4;
+}
+
+.fact-cat-pill.cat-culture {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(168, 85, 247, 0.36);
+  color: #e9d5ff;
+}
+
+.fact-cat-pill.cat-nature {
+  background: rgba(25, 184, 121, 0.16);
+  border-color: rgba(25, 184, 121, 0.36);
+  color: #a7f3d0;
+}
+
+.fact-cat-pill.cat-science {
+  background: rgba(20, 184, 166, 0.16);
+  border-color: rgba(20, 184, 166, 0.36);
+  color: #99f6e4;
+}
+
+.fact-cat-pill.cat-records {
+  background: rgba(251, 146, 60, 0.18);
+  border-color: rgba(251, 146, 60, 0.38);
+  color: #fed7aa;
+}
+
+.fact-cat-pill.cat-quirky {
+  background: rgba(244, 114, 182, 0.16);
+  border-color: rgba(244, 114, 182, 0.36);
+  color: #fbcfe8;
+}
+
+@media (max-width: 640px) {
+  .fact-toast-card {
+    left: 10px;
+    right: 54px;
+    width: auto;
+    bottom: calc(max(82px, env(safe-area-inset-bottom) + 72px) + var(--kb-offset, 0px));
+    padding: 9px 11px;
+    gap: 5px;
+    border-radius: 14px;
+  }
+
+  .fact-card-text {
+    font-size: 11.5px;
+    line-height: 1.42;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+}
+
 .stat-pill.tier-pill.tier-new {
   color: var(--text-secondary);
 }

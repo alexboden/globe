@@ -9,6 +9,7 @@ import {
   Plus,
   Search,
   Shuffle,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -30,7 +31,9 @@ import {
   type EnrichedCountryInfo,
   type ExploreEntity,
 } from '../data/countryInfo';
+import type { CountryFact } from '../data/countryFacts';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
+import { FACT_CATEGORY_LABELS, pickRandomCountryFact } from './FactCard';
 
 interface ExploreHudProps {
   selectedEntity: ExploreEntity | null;
@@ -62,6 +65,10 @@ export function ExploreHud({
   const [loading, setLoading] = useState(false);
   const [expandedExtract, setExpandedExtract] = useState(false);
   const [listMenuOpen, setListMenuOpen] = useState(false);
+  const [exploreFactState, setExploreFactState] = useState<{
+    key: string;
+    fact: CountryFact;
+  } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useTypeToFocus({
@@ -133,6 +140,8 @@ export function ExploreHud({
     setEnrichedState({ key, data: getBaseEnrichedCountryInfo(selectedEntity) });
     setExpandedExtract(false);
     setListMenuOpen(false);
+    const pickedFact = pickRandomCountryFact(selectedEntity.iso2);
+    setExploreFactState(pickedFact ? { key, fact: pickedFact } : null);
 
     fetchEnrichedCountryInfo(selectedEntity, controller.signal)
       .then((data) => {
@@ -152,6 +161,10 @@ export function ExploreHud({
 
   const activeEnriched =
     selectedEntity && enrichedState?.key === selectedEntity.featureKey ? enrichedState.data : null;
+  const activeExploreFact =
+    selectedEntity && exploreFactState?.key === selectedEntity.featureKey
+      ? exploreFactState.fact
+      : null;
   const info = activeEnriched ?? baseInfo;
   const parentCountry = selectedEntity?.parentCountryId
     ? COUNTRY_BY_ID[selectedEntity.parentCountryId]
@@ -314,6 +327,35 @@ export function ExploreHud({
               </div>
             )}
           </div>
+
+          {/* Curated Country Fact */}
+          {activeExploreFact && (
+            <div className="inline-fact-block">
+              <div className="inline-fact-top">
+                <span className={`fact-cat-pill cat-${activeExploreFact.category}`}>
+                  {FACT_CATEGORY_LABELS[activeExploreFact.category]}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost fact-icon-btn"
+                  onClick={() => {
+                    const next = pickRandomCountryFact(selectedEntity.iso2, activeExploreFact.text);
+                    if (next) {
+                      setExploreFactState({ key: selectedEntity.featureKey, fact: next });
+                    }
+                  }}
+                  title="Another fun fact"
+                  aria-label="Another fun fact"
+                >
+                  <Shuffle size={12} />
+                </button>
+              </div>
+              <p className="inline-fact-text">
+                <Sparkles size={11} className="fact-sparkle-icon" />
+                {activeExploreFact.text}
+              </p>
+            </div>
+          )}
 
           {/* Wikipedia First Paragraph Overview */}
           <div className="explore-overview">

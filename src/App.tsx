@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BlitzHud } from './components/BlitzHud';
 import { ExploreHud } from './components/ExploreHud';
+import {
+  FactCard,
+  pickRandomCountryFact,
+  type ActiveCountryFact,
+} from './components/FactCard';
 import { GlobeControls } from './components/GlobeControls';
 import {
   LearnHud,
@@ -131,8 +136,10 @@ export default function App() {
     clientY: 0,
   });
 
-  // Shared feedback toast
+  // Shared feedback toast & post-guess country fact card
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
+  const [activeFact, setActiveFact] = useState<ActiveCountryFact | null>(null);
+  const factIdRef = useRef(1);
 
   // ==================== QUIZ STATE (Pinpoint / Identify / Capitals) ====================
   const [queue, setQueue] = useState<CountryMeta[]>([]);
@@ -281,6 +288,29 @@ export default function App() {
     [],
   );
 
+  const showCountryFact = useCallback((country: CountryMeta) => {
+    const fact = pickRandomCountryFact(country.iso2);
+    if (!fact) return;
+    setActiveFact({
+      id: ++factIdRef.current,
+      country,
+      fact,
+    });
+  }, []);
+
+  const cycleActiveFact = useCallback(() => {
+    setActiveFact((prev) => {
+      if (!prev) return null;
+      const nextFact = pickRandomCountryFact(prev.country.iso2, prev.fact.text);
+      if (!nextFact) return prev;
+      return {
+        id: ++factIdRef.current,
+        country: prev.country,
+        fact: nextFact,
+      };
+    });
+  }, []);
+
   // Initialize / restart a quiz round
   const startQuizRound = useCallback(
     (
@@ -312,6 +342,7 @@ export default function App() {
       setQuizStartTime(Date.now());
       setQuizElapsed(0);
       setFeedback(null);
+      setActiveFact(null);
       setLastQuizRecordBadges([]);
       setIsCustomDrillRound(Boolean(customPool));
       quizRecordedRef.current = false;
@@ -346,6 +377,7 @@ export default function App() {
       setBlitzElapsed(0);
       setBlitzFinished(false);
       setFeedback(null);
+      setActiveFact(null);
       setLastBlitzRecordBadges([]);
       blitzRecordedRef.current = false;
       const preset = getCameraForSelection(nextSel, listsOverride);
@@ -460,6 +492,7 @@ export default function App() {
       clearTimers();
       setMode(nextMode);
       setFeedback(null);
+      setActiveFact(null);
 
       if (nextMode === 'pinpoint' || nextMode === 'identify' || nextMode === 'capitals') {
         startQuizRound(nextMode, poolSelection, roundLength, capitalsSubMode);
@@ -749,6 +782,7 @@ export default function App() {
       setResults((prev) => [...prev, result]);
       setAwaitingNext(true);
       setLastWasCorrect(correct);
+      showCountryFact(currentTarget);
 
       if (correct) {
         const nextStreak = streak + 1;
@@ -772,7 +806,7 @@ export default function App() {
         globeRef.current?.flyToCountry(currentTarget.id, 820);
       }
     },
-    [currentTarget, streak, clearTimers, advanceQuiz],
+    [currentTarget, streak, clearTimers, advanceQuiz, showCountryFact],
   );
 
   // ==================== LEARN / SPACED REPETITION HANDLERS ====================
@@ -1371,6 +1405,7 @@ export default function App() {
 
       setLearnAwaitingNext(true);
       setLearnLastWasCorrect(correct);
+      showCountryFact(country);
 
       if (isCleanFirstTry) {
         learnPendingRequeueRef.current = false;
@@ -1470,7 +1505,7 @@ export default function App() {
         }, 1050);
       }
     },
-    [srsStore, endlessDoneCount, learnClearedIds.size, showToast, clearTimers, advanceLearnPractice],
+    [srsStore, endlessDoneCount, learnClearedIds.size, showToast, clearTimers, advanceLearnPractice, showCountryFact],
   );
 
   const handleLearnTextSubmit = useCallback(
@@ -1823,12 +1858,13 @@ export default function App() {
         `${country.capital} · ${country.continent}`,
         1800,
       );
+      showCountryFact(country);
 
       if (blitzAutoPan) {
         globeRef.current?.panToFeatureIfOutOfView(country.id, 620);
       }
     },
-    [blitzStarted, pool.length, blitzAutoPan, showToast],
+    [blitzStarted, pool.length, blitzAutoPan, showToast, showCountryFact],
   );
 
   const handleBlitzInputChange = useCallback(
@@ -2332,6 +2368,7 @@ export default function App() {
               clearTimers();
               setLearnPhase('hub');
               setFeedback(null);
+              setActiveFact(null);
               const preset = getCameraForSelection(poolSelection, customLists);
               globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 700);
             }}
@@ -2375,6 +2412,36 @@ export default function App() {
             getAreaKm2ForKey={(key) => dataset.featureByKey.get(key)?.areaKm2}
           />
         )}
+
+        {/* Random Country Fact Card shown after guessing a country (persists across auto-advance, spoiler-free) */}
+        {activeFact &&
+          mode !== 'explore' &&
+          !quizComplete &&
+          !(
+            mode === 'learn' &&
+            (learnPhase === 'hub' ||
+              learnPhase === 'complete' ||
+              learnPhase === 'tour' ||
+              Boolean(endlessIntroCountry) ||
+              (learnPhase === 'practice' && learnAwaitingNext && learnLastWasCorrect === false))
+          ) &&
+          !(
+            (mode === 'pinpoint' || mode === 'identify' || mode === 'capitals') &&
+            !awaitingNext &&
+            currentTarget?.id === activeFact.country.id
+          ) &&
+          !(
+            mode === 'learn' &&
+            learnPhase === 'practice' &&
+            !learnAwaitingNext &&
+            learnPracticeQueue[0]?.country.id === activeFact.country.id
+          ) && (
+            <FactCard
+              activeFact={activeFact}
+              onAnotherFact={cycleActiveFact}
+              onDismiss={() => setActiveFact(null)}
+            />
+          )}
 
         {/* Subtle Bottom-Left Legend (visible in active quiz/blitz/learn modes) */}
         {mode !== 'explore' && !quizComplete && !(mode === 'learn' && (learnPhase === 'hub' || learnPhase === 'complete')) && (
