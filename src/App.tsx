@@ -101,7 +101,7 @@ export default function App() {
   const dataset = useMemo(() => getWorldGeoDataset(), []);
 
   // Global settings & custom lists
-  const [mode, setMode] = useState<GameMode>('pinpoint');
+  const [mode, setMode] = useState<GameMode>('learn');
   const [customLists, setCustomLists] = useState<CustomList[]>(() => loadCustomLists());
   const [poolSelection, setPoolSelection] = useState<PoolSelection>('World');
   const [listsModalOpen, setListsModalOpen] = useState(false);
@@ -354,9 +354,10 @@ export default function App() {
     [poolSelection, blitzDuration, customLists, getCameraForSelection],
   );
 
-  // Boot initial round on mount
+  // Frame the globe on initial mount (defaults to Learn mode)
   useEffect(() => {
-    startQuizRound('pinpoint', 'World', 10, 'name-capital');
+    const preset = REGION_CAMERA_PRESETS.World;
+    setTimeout(() => globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750), 60);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
