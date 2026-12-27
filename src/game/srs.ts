@@ -56,19 +56,34 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_HOURS = 24;
 const MAX_INTERVAL_HOURS = 90 * DAY_HOURS;
 
-/** Ordered pedagogical progression of all 23 world subregions */
-const CONTINENT_ORDER: Continent[] = [
-  'Europe',
+/** Sequential continent learning order: North America -> South America -> Europe -> Asia -> Africa -> Oceania */
+export const LEARNING_CONTINENT_ORDER: Continent[] = [
   'North America',
   'South America',
+  'Europe',
   'Asia',
   'Africa',
   'Oceania',
 ];
 
+const SUBREGION_ORDER_BY_CONTINENT: Record<Continent, string[]> = {
+  'North America': ['Northern America', 'Central America', 'Caribbean'],
+  'South America': ['South America'],
+  Europe: [
+    'Western Europe',
+    'Northern Europe',
+    'Central Europe',
+    'Southern Europe',
+    'Eastern Europe',
+  ],
+  Asia: ['East Asia', 'Southeast Asia', 'South Asia', 'Central Asia', 'Western Asia'],
+  Africa: ['North Africa', 'West Africa', 'East Africa', 'Central Africa', 'Southern Africa'],
+  Oceania: ['Australia and New Zealand', 'Melanesia', 'Polynesia', 'Micronesia'],
+};
+
 export const SUBREGION_CLUSTERS: SubregionCluster[] = (() => {
   const byCont = new Map<Continent, Map<string, CountryMeta[]>>();
-  for (const cont of CONTINENT_ORDER) {
+  for (const cont of LEARNING_CONTINENT_ORDER) {
     byCont.set(cont, new Map());
   }
   for (const c of COUNTRIES) {
@@ -79,10 +94,18 @@ export const SUBREGION_CLUSTERS: SubregionCluster[] = (() => {
     map.set(c.subregion, list);
   }
   const clusters: SubregionCluster[] = [];
-  for (const cont of CONTINENT_ORDER) {
+  for (const cont of LEARNING_CONTINENT_ORDER) {
     const map = byCont.get(cont);
     if (!map) continue;
-    const names = [...map.keys()].sort((a, b) => a.localeCompare(b));
+    const preferred = SUBREGION_ORDER_BY_CONTINENT[cont] ?? [];
+    const names = [...map.keys()].sort((a, b) => {
+      const ia = preferred.indexOf(a);
+      const ib = preferred.indexOf(b);
+      if (ia !== -1 || ib !== -1) {
+        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+      }
+      return a.localeCompare(b);
+    });
     for (const name of names) {
       const countries = map.get(name) ?? [];
       clusters.push({
@@ -421,34 +444,52 @@ export function pickNextLearnBatch(
 
   const unseen = pool.filter((c) => getMasteryTier(store.cards[c.id]) === 'new');
   if (unseen.length > 0) {
-    // Group unseen by subregion so a batch teaches cohesive geographic neighbors
+    // Follow sequential continent order: North America -> South America -> Europe -> Asia -> Africa -> Oceania
+    const contOrder = new Map<Continent, number>();
+    LEARNING_CONTINENT_ORDER.forEach((cont, idx) => contOrder.set(cont, idx));
+
+    const subOrder = new Map<string, number>();
+    SUBREGION_CLUSTERS.forEach((cl, idx) => subOrder.set(`${cl.continent}::${cl.name}`, idx));
+
+    // Group unseen by continent::subregion
     const bySub = new Map<string, CountryMeta[]>();
     for (const c of unseen) {
-      const list = bySub.get(c.subregion) ?? [];
+      const key = `${c.continent}::${c.subregion}`;
+      const list = bySub.get(key) ?? [];
       list.push(c);
-      bySub.set(c.subregion, list);
+      bySub.set(key, list);
     }
 
-    // Order subregions: finish any partially started subregion first, then follow SUBREGION_CLUSTERS order
-    const subOrder = new Map<string, number>();
-    SUBREGION_CLUSTERS.forEach((cl, idx) => subOrder.set(cl.name, idx));
-
+    // Pick earliest continent with unseen countries first; within that continent finish started subregions first
     const subEntries = [...bySub.entries()].sort((a, b) => {
+      const contA = a[1][0].continent;
+      const contB = b[1][0].continent;
+      const cRankA = contOrder.get(contA) ?? 99;
+      const cRankB = contOrder.get(contB) ?? 99;
+      if (cRankA !== cRankB) return cRankA - cRankB;
+
       const aStarted = pool.some(
-        (c) => c.subregion === a[0] && getMasteryTier(store.cards[c.id]) !== 'new',
+        (c) =>
+          c.continent === contA &&
+          c.subregion === a[1][0].subregion &&
+          getMasteryTier(store.cards[c.id]) !== 'new',
       );
       const bStarted = pool.some(
-        (c) => c.subregion === b[0] && getMasteryTier(store.cards[c.id]) !== 'new',
+        (c) =>
+          c.continent === contB &&
+          c.subregion === b[1][0].subregion &&
+          getMasteryTier(store.cards[c.id]) !== 'new',
       );
       if (aStarted !== bStarted) return aStarted ? -1 : 1;
       return (subOrder.get(a[0]) ?? 999) - (subOrder.get(b[0]) ?? 999);
     });
 
     const chosenSubUnseen = subEntries[0][1];
+    const activeContinent = chosenSubUnseen[0].continent;
     const picked = orderCountriesGeographically(chosenSubUnseen, dataset).slice(0, batchSize);
 
-    // If learning from a multi-subregion pool and this subregion had fewer than batchSize unseen left,
-    // top up with the geographically closest unseen countries in the pool so "Learn Next 5" really gives 5.
+    // If this subregion had fewer than batchSize unseen left, top up within the SAME continent first,
+    // then next continent in sequential order so you progress cleanly continent by continent.
     if (picked.length < batchSize && unseen.length > picked.length) {
       const pickedIds = new Set(picked.map((c) => c.id));
       const anchor = picked[picked.length - 1];
@@ -457,6 +498,12 @@ export function pickNextLearnBatch(
       const extras = unseen
         .filter((c) => !pickedIds.has(c.id))
         .sort((a, b) => {
+          const sameA = a.continent === activeContinent ? 0 : 1;
+          const sameB = b.continent === activeContinent ? 0 : 1;
+          if (sameA !== sameB) return sameA - sameB;
+          const cRankA = contOrder.get(a.continent) ?? 99;
+          const cRankB = contOrder.get(b.continent) ?? 99;
+          if (cRankA !== cRankB) return cRankA - cRankB;
           const posA = dataset.featureByCountryId.get(a.id)?.focusCenter ?? a.focusCenter ?? [0, 0];
           const posB = dataset.featureByCountryId.get(b.id)?.focusCenter ?? b.focusCenter ?? [0, 0];
           return geoDistanceKm(anchorPos, posA) - geoDistanceKm(anchorPos, posB);

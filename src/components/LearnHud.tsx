@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Crosshair,
+  ExternalLink,
   Eye,
   Flag,
   GraduationCap,
@@ -30,9 +31,16 @@ import {
   normalizeGeoText,
   type CountryMeta,
 } from '../data/countries';
-import { formatPopulation } from '../data/countryInfo';
+import {
+  countryToExploreEntity,
+  fetchEnrichedCountryInfo,
+  formatPopulation,
+  getWikipediaUrl,
+  type EnrichedCountryInfo,
+} from '../data/countryInfo';
 import { COUNTRY_STATS_BY_ISO2 } from '../data/countryStats';
 import {
+  LEARNING_CONTINENT_ORDER,
   SUBREGION_CLUSTERS,
   formatTimeUntilReview,
   getLearnedCountriesByFilter,
@@ -193,7 +201,101 @@ export function LearnHud({
   const [selectedSugIdx, setSelectedSugIdx] = useState(0);
   const [confirmReset, setConfirmReset] = useState(false);
   const [hubCollapsedMobile, setHubCollapsedMobile] = useState(false);
+  const [wikiExpanded, setWikiExpanded] = useState(false);
+  const [wikiState, setWikiState] = useState<{
+    countryId: string;
+    info: EnrichedCountryInfo;
+  } | null>(null);
+  const [wikiLoading, setWikiLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // Country whose Wikipedia summary should be shown to aid memory:
+  // Guided Tour, Smart Endless New-Country Intro, or Practice after revealing/missing a country
+  const activeWikiCountry: CountryMeta | null = useMemo(() => {
+    if (phase === 'tour') return tourCountries[tourIndex] ?? null;
+    if (phase === 'practice' && endlessIntroCountry) return endlessIntroCountry;
+    if (phase === 'practice' && awaitingNext && wasCorrect === false && currentTarget) {
+      return currentTarget;
+    }
+    return null;
+  }, [phase, tourCountries, tourIndex, endlessIntroCountry, awaitingNext, wasCorrect, currentTarget]);
+
+  useEffect(() => {
+    setWikiExpanded(false);
+    if (!activeWikiCountry) {
+      setWikiLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const entity = countryToExploreEntity(activeWikiCountry);
+    setWikiLoading(true);
+
+    fetchEnrichedCountryInfo(entity, controller.signal)
+      .then((info) => {
+        if (!controller.signal.aborted) {
+          setWikiState({ countryId: activeWikiCountry.id, info });
+          setWikiLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setWikiLoading(false);
+      });
+
+    // Background prefetch next card in Guided Tour for instant transitions
+    if (phase === 'tour' && tourCountries[tourIndex + 1]) {
+      fetchEnrichedCountryInfo(countryToExploreEntity(tourCountries[tourIndex + 1])).catch(
+        () => {},
+      );
+    }
+
+    return () => controller.abort();
+  }, [activeWikiCountry, phase, tourCountries, tourIndex]);
+
+  const activeWikiInfo =
+    activeWikiCountry && wikiState?.countryId === activeWikiCountry.id ? wikiState.info : null;
+
+  const renderWikiBlurb = (country: CountryMeta) => {
+    const wikiUrl =
+      activeWikiInfo?.wikiUrl ?? getWikipediaUrl(countryToExploreEntity(country).wikiTitle);
+    const extract = activeWikiInfo?.wikiExtract;
+    return (
+      <div className="learn-wiki-box">
+        {wikiLoading && !extract ? (
+          <div className="skeleton-paragraph" style={{ padding: '2px 0' }}>
+            <span className="skeleton-line" style={{ width: '96%' }} />
+            <span className="skeleton-line" style={{ width: '82%' }} />
+          </div>
+        ) : extract ? (
+          <>
+            <p className={`learn-wiki-text ${wikiExpanded ? 'expanded' : ''}`}>{extract}</p>
+            <div className="learn-wiki-footer">
+              {extract.length > 175 ? (
+                <button
+                  type="button"
+                  className="extract-toggle-btn"
+                  onClick={() => setWikiExpanded((v) => !v)}
+                >
+                  {wikiExpanded ? 'Show less' : 'Read more'}
+                </button>
+              ) : (
+                <span />
+              )}
+              <a
+                href={wikiUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="learn-wiki-link"
+              >
+                <span>Wikipedia</span>
+                <ExternalLink size={11} />
+              </a>
+            </div>
+          </>
+        ) : null}
+      </div>
+    );
+  };
 
   const now = Date.now();
   const poolStats = useMemo(() => getSrsPoolStats(pool, srsStore, now), [pool, srsStore, now]);
@@ -625,78 +727,101 @@ export function LearnHud({
           )}
         </div>
 
-        {/* Subregion Roadmap */}
+        {/* Sequential Subregion Roadmap */}
         {!hubCollapsedMobile && visibleClusters.length > 0 && (
           <div className="learn-cluster-list">
             <div className="lists-section-label">
-              <BookOpen size={12} /> Subregion Roadmap ({visibleClusters.length})
+              <BookOpen size={12} />{' '}
+              {selection === 'World'
+                ? 'Learning Path · North America → Oceania'
+                : `Subregion Roadmap (${visibleClusters.length})`}
             </div>
             <div className="learn-cluster-scroll">
-              {visibleClusters.map((cluster) => {
+              {visibleClusters.map((cluster, idx) => {
+                const prevCluster = idx > 0 ? visibleClusters[idx - 1] : null;
+                const showContinentHeader =
+                  selection === 'World' &&
+                  (!prevCluster || prevCluster.continent !== cluster.continent);
+                const contIndex = LEARNING_CONTINENT_ORDER.indexOf(cluster.continent) + 1;
+                const contCountries = showContinentHeader
+                  ? COUNTRIES.filter((c) => c.continent === cluster.continent)
+                  : [];
+                const contStats = showContinentHeader
+                  ? getSrsPoolStats(contCountries, srsStore, now)
+                  : null;
+
                 const st = getSrsPoolStats(cluster.countries, srsStore, now);
                 const mPct = st.total > 0 ? (st.masteredCount / st.total) * 100 : 0;
                 const fPct = st.total > 0 ? (st.familiarCount / st.total) * 100 : 0;
                 const lPct = st.total > 0 ? (st.learningCount / st.total) * 100 : 0;
                 const solid = st.masteredCount + st.familiarCount;
                 return (
-                  <div
-                    key={cluster.id}
-                    className="learn-cluster-row"
-                    onClick={() => onPreviewCluster(cluster)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onPreviewCluster(cluster);
-                      }
-                    }}
-                  >
-                    <div className="learn-cluster-info">
-                      <div className="learn-cluster-name-row">
-                        <strong>{cluster.name}</strong>
-                        {selection === 'World' && (
-                          <span className="learn-cluster-cont">{cluster.continent}</span>
-                        )}
-                        {st.dueCount > 0 && (
-                          <span className="cluster-due-pill">{st.dueCount} due</span>
-                        )}
-                      </div>
-                      <div className="learn-cluster-bar-row">
-                        <div className="learn-mastery-bar mini">
-                          <span className="mbar-seg mastered" style={{ width: `${mPct}%` }} />
-                          <span className="mbar-seg familiar" style={{ width: `${fPct}%` }} />
-                          <span className="mbar-seg learning" style={{ width: `${lPct}%` }} />
-                        </div>
+                  <div key={cluster.id} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    {showContinentHeader && contStats && (
+                      <div className="learn-continent-header">
+                        <span>
+                          {contIndex}. {cluster.continent}
+                        </span>
                         <span className="continent-count">
-                          {solid}/{st.total}
+                          {contStats.masteredCount + contStats.familiarCount}/{contStats.total}
                         </span>
                       </div>
-                    </div>
-
+                    )}
                     <div
-                      className="learn-cluster-cta"
-                      onClick={(e) => e.stopPropagation()}
+                      className="learn-cluster-row"
+                      onClick={() => onPreviewCluster(cluster)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onPreviewCluster(cluster);
+                        }
+                      }}
                     >
-                      {st.dueCount > 0 ? (
-                        <button
-                          type="button"
-                          className="btn btn-amber-soft"
-                          style={{ padding: '5px 9px', fontSize: 11.5 }}
-                          onClick={() => onStartDueReview(cluster)}
-                        >
-                          Review
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: '5px 9px', fontSize: 11.5 }}
-                          onClick={() => onStartNextLesson(cluster)}
-                        >
-                          {st.newCount > 0 ? 'Learn' : 'Drill'}
-                        </button>
-                      )}
+                      <div className="learn-cluster-info">
+                        <div className="learn-cluster-name-row">
+                          <strong>{cluster.name}</strong>
+                          {st.dueCount > 0 && (
+                            <span className="cluster-due-pill">{st.dueCount} due</span>
+                          )}
+                        </div>
+                        <div className="learn-cluster-bar-row">
+                          <div className="learn-mastery-bar mini">
+                            <span className="mbar-seg mastered" style={{ width: `${mPct}%` }} />
+                            <span className="mbar-seg familiar" style={{ width: `${fPct}%` }} />
+                            <span className="mbar-seg learning" style={{ width: `${lPct}%` }} />
+                          </div>
+                          <span className="continent-count">
+                            {solid}/{st.total}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        className="learn-cluster-cta"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {st.dueCount > 0 ? (
+                          <button
+                            type="button"
+                            className="btn btn-amber-soft"
+                            style={{ padding: '5px 9px', fontSize: 11.5 }}
+                            onClick={() => onStartDueReview(cluster)}
+                          >
+                            Review
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '5px 9px', fontSize: 11.5 }}
+                            onClick={() => onStartNextLesson(cluster)}
+                          >
+                            {st.newCount > 0 ? 'Learn' : 'Drill'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -877,6 +1002,8 @@ export function LearnHud({
             </div>
           )}
 
+          {renderWikiBlurb(country)}
+
           <div className="thin-progress-track">
             <div className="thin-progress-fill" style={{ width: `${pct}%` }} />
           </div>
@@ -962,6 +1089,8 @@ export function LearnHud({
               )}
             </div>
           )}
+
+          {renderWikiBlurb(endlessIntroCountry)}
         </div>
       </div>
     );
@@ -1167,6 +1296,8 @@ export function LearnHud({
                 ))}
               </div>
             )}
+
+            {awaitingNext && wasCorrect === false && renderWikiBlurb(currentTarget)}
 
             <div className="thin-progress-track">
               <div className="thin-progress-fill" style={{ width: `${pct}%` }} />
