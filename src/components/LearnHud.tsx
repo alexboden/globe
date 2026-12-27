@@ -255,45 +255,74 @@ export function LearnHud({
   const activeWikiInfo =
     activeWikiCountry && wikiState?.countryId === activeWikiCountry.id ? wikiState.info : null;
 
-  const renderWikiBlurb = (country: CountryMeta) => {
+  const renderWikiAside = (country: CountryMeta) => {
     const wikiUrl =
       activeWikiInfo?.wikiUrl ?? getWikipediaUrl(countryToExploreEntity(country).wikiTitle);
     const extract = activeWikiInfo?.wikiExtract;
+    const stats = COUNTRY_STATS_BY_ISO2[country.iso2.toUpperCase()];
     return (
-      <div className="learn-wiki-box">
-        {wikiLoading && !extract ? (
-          <div className="skeleton-paragraph" style={{ padding: '2px 0' }}>
-            <span className="skeleton-line" style={{ width: '96%' }} />
-            <span className="skeleton-line" style={{ width: '82%' }} />
-          </div>
-        ) : extract ? (
-          <>
-            <p className={`learn-wiki-text ${wikiExpanded ? 'expanded' : ''}`}>{extract}</p>
-            <div className="learn-wiki-footer">
-              {extract.length > 175 ? (
-                <button
-                  type="button"
-                  className="extract-toggle-btn"
-                  onClick={() => setWikiExpanded((v) => !v)}
-                >
-                  {wikiExpanded ? 'Show less' : 'Read more'}
-                </button>
-              ) : (
-                <span />
-              )}
-              <a
-                href={wikiUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="learn-wiki-link"
-              >
-                <span>Wikipedia</span>
-                <ExternalLink size={11} />
-              </a>
+      <aside className="learn-wiki-aside glass-panel hud-interactive" aria-label="Country overview">
+        <div className="learn-wiki-aside-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+            <span style={{ fontSize: 24, lineHeight: 1, flexShrink: 0 }}>
+              {iso2ToFlag(country.iso2)}
+            </span>
+            <div style={{ minWidth: 0 }}>
+              <div className="learn-wiki-aside-title">{country.name}</div>
+              <div className="learn-wiki-aside-sub">
+                {country.capital} · {country.subregion}
+              </div>
             </div>
-          </>
-        ) : null}
-      </div>
+          </div>
+        </div>
+
+        {(stats?.population || stats?.languages) && (
+          <div className="learn-wiki-meta-row">
+            {stats?.population && (
+              <span className="hint-pill">Pop {formatPopulation(stats.population)}</span>
+            )}
+            {stats?.languages && stats.languages.length > 0 && (
+              <span className="hint-pill">{stats.languages.slice(0, 2).join(', ')}</span>
+            )}
+          </div>
+        )}
+
+        <div className="learn-wiki-box">
+          {wikiLoading && !extract ? (
+            <div className="skeleton-paragraph" style={{ padding: '2px 0' }}>
+              <span className="skeleton-line" style={{ width: '96%' }} />
+              <span className="skeleton-line" style={{ width: '90%' }} />
+              <span className="skeleton-line" style={{ width: '78%' }} />
+            </div>
+          ) : extract ? (
+            <>
+              <p className={`learn-wiki-text ${wikiExpanded ? 'expanded' : ''}`}>{extract}</p>
+              <div className="learn-wiki-footer">
+                {extract.length > 260 ? (
+                  <button
+                    type="button"
+                    className="extract-toggle-btn"
+                    onClick={() => setWikiExpanded((v) => !v)}
+                  >
+                    {wikiExpanded ? 'Show less' : 'Read more'}
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <a
+                  href={wikiUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="learn-wiki-link"
+                >
+                  <span>Wikipedia</span>
+                  <ExternalLink size={11} />
+                </a>
+              </div>
+            </>
+          ) : null}
+        </div>
+      </aside>
     );
   };
 
@@ -886,12 +915,13 @@ export function LearnHud({
     const isLast = tourIndex >= tourCountries.length - 1;
 
     return (
-      <div className="prompt-stack">
-        <div className="prompt-card glass-panel hud-interactive">
-          <div className="prompt-meta-row">
-            <span className="prompt-kicker">
-              <BookOpen size={13} /> Guided Tour · {sessionTitle}
-            </span>
+      <>
+        <div className="prompt-stack">
+          <div className="prompt-card glass-panel hud-interactive">
+            <div className="prompt-meta-row">
+              <span className="prompt-kicker">
+                <BookOpen size={13} /> Guided Tour · {sessionTitle}
+              </span>
             <div className="stat-pills">
               <span className={`stat-pill tier-pill tier-${tier}`}>{TIER_LABELS[tier]}</span>
               <span className="stat-pill">
@@ -1002,13 +1032,13 @@ export function LearnHud({
             </div>
           )}
 
-          {renderWikiBlurb(country)}
-
           <div className="thin-progress-track">
             <div className="thin-progress-fill" style={{ width: `${pct}%` }} />
           </div>
         </div>
-      </div>
+        </div>
+        {renderWikiAside(country)}
+      </>
     );
   }
 
@@ -1017,12 +1047,13 @@ export function LearnHud({
     const stats = COUNTRY_STATS_BY_ISO2[endlessIntroCountry.iso2.toUpperCase()];
     const nearby = getNearbyCountries(endlessIntroCountry, dataset, 3);
     return (
-      <div className="prompt-stack">
-        <div className="prompt-card glass-panel hud-interactive">
-          <div className="prompt-meta-row">
-            <span className="prompt-kicker">
-              <Sparkles size={13} /> New Country Unlocked · {sessionTitle}
-            </span>
+      <>
+        <div className="prompt-stack">
+          <div className="prompt-card glass-panel hud-interactive">
+            <div className="prompt-meta-row">
+              <span className="prompt-kicker">
+                <Sparkles size={13} /> New Country Unlocked · {sessionTitle}
+              </span>
             <div className="stat-pills">
               <span className="stat-pill emerald">
                 {clearedCount} done{endlessNewCount > 0 ? ` · +${endlessNewCount} new` : ''}
@@ -1089,10 +1120,10 @@ export function LearnHud({
               )}
             </div>
           )}
-
-          {renderWikiBlurb(endlessIntroCountry)}
         </div>
-      </div>
+        </div>
+        {renderWikiAside(endlessIntroCountry)}
+      </>
     );
   }
 
@@ -1297,8 +1328,6 @@ export function LearnHud({
               </div>
             )}
 
-            {awaitingNext && wasCorrect === false && renderWikiBlurb(currentTarget)}
-
             <div className="thin-progress-track">
               <div className="thin-progress-fill" style={{ width: `${pct}%` }} />
             </div>
@@ -1313,6 +1342,9 @@ export function LearnHud({
             </div>
           )}
         </div>
+
+        {/* Desktop-only Side Wikipedia Panel after revealing/missing a country */}
+        {awaitingNext && wasCorrect === false && renderWikiAside(currentTarget)}
 
         {/* Bottom Typing Dock when step is Identify */}
         {isTypingMode && (
