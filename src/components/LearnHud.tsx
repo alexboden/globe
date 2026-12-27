@@ -8,7 +8,9 @@ import {
   Clock,
   Crosshair,
   Eye,
+  Flag,
   GraduationCap,
+  Infinity as InfinityIcon,
   Lightbulb,
   LocateFixed,
   MapPin,
@@ -38,6 +40,7 @@ import {
   getNearbyCountries,
   getSrsPoolStats,
   type DrillFilter,
+  type EndlessPickReason,
   type LearnBatchSize,
   type LearnRecallStyle,
   type MasteryTier,
@@ -75,7 +78,7 @@ interface LearnHudProps {
   onDrillFilterChange: (filter: DrillFilter) => void;
   // Session metadata
   sessionTitle: string;
-  sessionKind: 'lesson' | 'snowball' | 'review' | 'drill';
+  sessionKind: 'lesson' | 'snowball' | 'review' | 'drill' | 'endless';
   // Tour state
   tourCountries: CountryMeta[];
   tourIndex: number;
@@ -84,6 +87,14 @@ interface LearnHudProps {
   onTourNext: () => void;
   onTourMarkKnown: (country: CountryMeta) => void;
   onTourStartPractice: (includeKnownMix: boolean) => void;
+  // Endless stream state
+  endlessIntroCountry: CountryMeta | null;
+  endlessReason: EndlessPickReason | null;
+  endlessNewCount: number;
+  onStartSmartEndless: () => void;
+  onEndlessIntroContinue: () => void;
+  onEndlessIntroMarkKnown: (country: CountryMeta) => void;
+  onFinishEndless: () => void;
   // Practice state
   activeStepMode: 'pinpoint' | 'identify';
   currentTarget: CountryMeta | null;
@@ -144,6 +155,13 @@ export function LearnHud({
   onTourNext,
   onTourMarkKnown,
   onTourStartPractice,
+  endlessIntroCountry,
+  endlessReason,
+  endlessNewCount,
+  onStartSmartEndless,
+  onEndlessIntroContinue,
+  onEndlessIntroMarkKnown,
+  onFinishEndless,
   activeStepMode,
   currentTarget,
   clearedCount,
@@ -208,13 +226,22 @@ export function LearnHud({
   useEffect(() => {
     setInputValue('');
     setSelectedSugIdx(0);
-    if (phase === 'practice' && activeStepMode === 'identify' && !awaitingNext) {
+    if (
+      phase === 'practice' &&
+      !endlessIntroCountry &&
+      activeStepMode === 'identify' &&
+      !awaitingNext
+    ) {
       setTimeout(() => inputRef.current?.focus(), 35);
     }
-  }, [phase, activeStepMode, currentTarget?.id, awaitingNext, clearedCount]);
+  }, [phase, endlessIntroCountry, activeStepMode, currentTarget?.id, awaitingNext, clearedCount]);
 
   useTypeToFocus({
-    enabled: phase === 'practice' && activeStepMode === 'identify' && !awaitingNext,
+    enabled:
+      phase === 'practice' &&
+      !endlessIntroCountry &&
+      activeStepMode === 'identify' &&
+      !awaitingNext,
     inputRef,
     onChar: (ch) => {
       setInputValue((prev) => prev + ch);
@@ -227,36 +254,129 @@ export function LearnHud({
     },
   });
 
-  // Keyboard shortcuts during Guided Tour
+  // Keyboard shortcuts during Guided Tour & Endless New-Country Intro
   useEffect(() => {
-    if (phase !== 'tour') return;
+    const isTour = phase === 'tour';
+    const isEndlessIntro = phase === 'practice' && Boolean(endlessIntroCountry);
+    if (!isTour && !isEndlessIntro) return;
+
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('.modal-backdrop')) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === 'ArrowRight' || e.key === 'Enter') {
+
+      if (isEndlessIntro && endlessIntroCountry) {
+        if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onEndlessIntroContinue();
+        } else if (e.code === 'KeyK') {
+          e.preventDefault();
+          onEndlessIntroMarkKnown(endlessIntroCountry);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          onFinishEndless();
+        }
+        return;
+      }
+
+      const activeTourCountry = tourCountries[tourIndex];
+      if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        if (tourIndex >= tourCountries.length - 1) onTourStartPractice(snowballMix && snowballMixCount > 0);
-        else onTourNext();
+        if (tourIndex >= tourCountries.length - 1) {
+          onTourStartPractice(snowballMix && snowballMixCount > 0);
+        } else {
+          onTourNext();
+        }
       } else if (e.key === 'ArrowLeft' && tourIndex > 0) {
         e.preventDefault();
         onTourPrev();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [phase, tourIndex, tourCountries.length, snowballMix, snowballMixCount, onTourNext, onTourPrev, onTourStartPractice]);
-
-  // Enter to advance when awaiting next practice item
-  useEffect(() => {
-    if (phase !== 'practice' || !awaitingNext) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
+      } else if (e.code === 'KeyK' && activeTourCountry) {
         e.preventDefault();
-        onNextPracticeItem();
+        onTourMarkKnown(activeTourCountry);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        onExitSession();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [phase, awaitingNext, onNextPracticeItem]);
+  }, [
+    phase,
+    endlessIntroCountry,
+    tourIndex,
+    tourCountries,
+    snowballMix,
+    snowballMixCount,
+    onTourNext,
+    onTourPrev,
+    onTourMarkKnown,
+    onTourStartPractice,
+    onEndlessIntroContinue,
+    onEndlessIntroMarkKnown,
+    onFinishEndless,
+    onExitSession,
+  ]);
+
+  // Keyboard shortcuts during Active Recall / Review Practice
+  useEffect(() => {
+    if (phase !== 'practice' || endlessIntroCountry) return;
+
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('.modal-backdrop')) return;
+      const inInput =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement;
+
+      // Post-answer: Enter or Space advances immediately
+      if (awaitingNext) {
+        if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+          e.preventDefault();
+          onNextPracticeItem();
+        }
+        return;
+      }
+
+      // Alt/Option + H / R / C work everywhere (including while typing in Name It mode; uses e.code for macOS Option)
+      if (e.altKey && !e.metaKey && !e.ctrlKey) {
+        if (e.code === 'KeyH' && hintLevel < 2) {
+          e.preventDefault();
+          onRequestHint();
+        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
+          e.preventDefault();
+          onRevealOrSkip();
+        } else if (e.code === 'KeyC' && activeStepMode === 'identify') {
+          e.preventDefault();
+          onRecenterTarget();
+        }
+        return;
+      }
+
+      // Single-key shortcuts when in Pinpoint mode (no typing input active)
+      if (activeStepMode === 'pinpoint' && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.code === 'KeyH' && hintLevel < 2) {
+          e.preventDefault();
+          onRequestHint();
+        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
+          e.preventDefault();
+          onRevealOrSkip();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    phase,
+    endlessIntroCountry,
+    awaitingNext,
+    activeStepMode,
+    hintLevel,
+    onNextPracticeItem,
+    onRequestHint,
+    onRevealOrSkip,
+    onRecenterTarget,
+  ]);
 
   const suggestions = useMemo(() => {
     if (phase !== 'practice' || activeStepMode !== 'identify' || !showSuggestions || awaitingNext) {
@@ -366,20 +486,32 @@ export function LearnHud({
 
         {/* Primary Smart Actions */}
         <div className="learn-hub-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ flex: '1 1 100%' }}
+            onClick={onStartSmartEndless}
+            disabled={pool.length === 0}
+            title="Intelligent endless stream: reviews known/due countries and unlocks new neighbors as you master old ones"
+          >
+            <InfinityIcon size={15} />
+            <span>Smart Endless Review</span>
+          </button>
+
           {poolStats.dueCount > 0 && (
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-amber-soft"
               style={{ flex: 1 }}
               onClick={() => onStartDueReview()}
             >
               <Clock size={14} />
-              <span>Review Due ({poolStats.dueCount})</span>
+              <span>Due ({poolStats.dueCount})</span>
             </button>
           )}
           <button
             type="button"
-            className={`btn ${poolStats.dueCount === 0 ? 'btn-primary' : ''}`}
+            className="btn"
             style={{ flex: 1 }}
             onClick={() => onStartNextLesson()}
             disabled={pool.length === 0}
@@ -678,10 +810,11 @@ export function LearnHud({
                 type="button"
                 className="btn"
                 onClick={() => onTourMarkKnown(country)}
-                title="I already know this country — schedule it 3 days out"
+                title="I already know this country — schedule it 3 days out (K)"
               >
                 <Check size={14} />
                 <span>Know it</span>
+                <kbd className="kbd-hint">K</kbd>
               </button>
               {isLast ? (
                 snowballMix && snowballMixCount > 0 ? (
@@ -698,12 +831,13 @@ export function LearnHud({
                       type="button"
                       className="btn btn-primary"
                       onClick={() => onTourStartPractice(true)}
-                      title={`Snowball recall: ${tourCountries.length} new + ${snowballMixCount} previously learned`}
+                      title={`Snowball recall: ${tourCountries.length} new + ${snowballMixCount} previously learned (Space)`}
                     >
                       <Shuffle size={13} />
                       <span>
                         Recall ({tourCountries.length}+{snowballMixCount})
                       </span>
+                      <kbd className="kbd-hint dark">Space</kbd>
                     </button>
                   </>
                 ) : (
@@ -711,15 +845,22 @@ export function LearnHud({
                     type="button"
                     className="btn btn-primary"
                     onClick={() => onTourStartPractice(false)}
+                    title="Start Recall (Space / Enter)"
                   >
                     <span>Start Recall</span>
-                    <ArrowRight size={14} />
+                    <kbd className="kbd-hint dark">Space</kbd>
                   </button>
                 )
               ) : (
-                <button type="button" className="btn btn-primary" onClick={onTourNext}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={onTourNext}
+                  title="Next country (Space / →)"
+                >
                   <span>Next</span>
                   <ArrowRight size={14} />
+                  <kbd className="kbd-hint dark">Space</kbd>
                 </button>
               )}
             </div>
@@ -744,10 +885,96 @@ export function LearnHud({
     );
   }
 
+  // ==================== PHASE 2.5: SMART ENDLESS NEW-COUNTRY QUICK INTRO ====================
+  if (phase === 'practice' && endlessIntroCountry) {
+    const stats = COUNTRY_STATS_BY_ISO2[endlessIntroCountry.iso2.toUpperCase()];
+    const nearby = getNearbyCountries(endlessIntroCountry, dataset, 3);
+    return (
+      <div className="prompt-stack">
+        <div className="prompt-card glass-panel hud-interactive">
+          <div className="prompt-meta-row">
+            <span className="prompt-kicker">
+              <Sparkles size={13} /> New Country Unlocked · {sessionTitle}
+            </span>
+            <div className="stat-pills">
+              <span className="stat-pill emerald">
+                {clearedCount} done{endlessNewCount > 0 ? ` · +${endlessNewCount} new` : ''}
+              </span>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: '3px 8px', fontSize: 11.5 }}
+                onClick={onFinishEndless}
+                title="Stop endless stream and view summary (Esc)"
+              >
+                <Flag size={12} />
+                <span>Finish</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="prompt-main-row">
+            <div className="prompt-target-wrap">
+              <span className="flag-badge" aria-hidden="true">
+                {iso2ToFlag(endlessIntroCountry.iso2)}
+              </span>
+              <div>
+                <h1 className="prompt-target-text">{endlessIntroCountry.name}</h1>
+                <div className="prompt-subtext">
+                  Capital: <strong style={{ color: '#fde3b4' }}>{endlessIntroCountry.capital}</strong>
+                  {stats?.population ? ` · Pop ${formatPopulation(stats.population)}` : ''}
+                  {` · ${endlessIntroCountry.subregion}`}
+                </div>
+              </div>
+            </div>
+
+            <div className="prompt-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onEndlessIntroMarkKnown(endlessIntroCountry)}
+                title="I already know this country — mark Familiar (K)"
+              >
+                <Check size={14} />
+                <span>Know it</span>
+                <kbd className="kbd-hint">K</kbd>
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onEndlessIntroContinue}
+                title="Got it — add to recall stream (Space / Enter)"
+              >
+                <span>Got it</span>
+                <ArrowRight size={14} />
+                <kbd className="kbd-hint dark">Space</kbd>
+              </button>
+            </div>
+          </div>
+
+          {nearby.length > 0 && (
+            <div className="hint-strip">
+              <span className="hint-pill">
+                Near: {nearby.map((n) => n.name).join(', ')}
+              </span>
+              {stats?.landlocked !== undefined && (
+                <span className="hint-pill">{stats.landlocked ? 'Landlocked' : 'Coastal'}</span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   // ==================== PHASE 3: ACTIVE RECALL LOOP ====================
   if (phase === 'practice' && currentTarget) {
     const isTypingMode = activeStepMode === 'identify';
-    const pct = totalBatchCount > 0 ? Math.min(100, (clearedCount / totalBatchCount) * 100) : 0;
+    const isEndless = sessionKind === 'endless';
+    const pct =
+      !isEndless && totalBatchCount > 0
+        ? Math.min(100, (clearedCount / totalBatchCount) * 100)
+        : 100;
 
     const hints: string[] = [];
     if (hintLevel >= 1) {
@@ -758,37 +985,81 @@ export function LearnHud({
       if (isTypingMode) hints.push(`Starts with "${currentTarget.name[0]}"`);
     }
 
+    const reasonTag = isEndless
+      ? endlessReason === 'due'
+        ? 'Due'
+        : endlessReason === 'new'
+          ? 'New'
+          : endlessReason === 'retry'
+            ? 'Retry'
+            : 'Reinforce'
+      : null;
+
     return (
       <>
         <div className="prompt-stack">
           <div className="prompt-card glass-panel hud-interactive">
             <div className="prompt-meta-row">
               <span className="prompt-kicker">
-                {isTypingMode ? <Eye size={13} /> : <Crosshair size={13} />}
-                {sessionKind === 'review'
-                  ? 'SRS Review'
-                  : sessionKind === 'drill'
-                    ? `Drill · ${sessionTitle}`
-                    : sessionKind === 'snowball'
-                      ? `Snowball · ${sessionTitle}`
-                      : `Practice · ${sessionTitle}`}
-                {isRequeuedItem && <span className="requeue-tag">Retry</span>}
+                {isEndless ? (
+                  <InfinityIcon size={13} />
+                ) : isTypingMode ? (
+                  <Eye size={13} />
+                ) : (
+                  <Crosshair size={13} />
+                )}
+                {isEndless
+                  ? `Smart Endless · ${sessionTitle}`
+                  : sessionKind === 'review'
+                    ? 'SRS Review'
+                    : sessionKind === 'drill'
+                      ? `Drill · ${sessionTitle}`
+                      : sessionKind === 'snowball'
+                        ? `Snowball · ${sessionTitle}`
+                        : `Practice · ${sessionTitle}`}
+                {reasonTag ? (
+                  <span className={`endless-reason-tag reason-${endlessReason ?? 'reinforce'}`}>
+                    {reasonTag}
+                  </span>
+                ) : (
+                  isRequeuedItem && <span className="requeue-tag">Retry</span>
+                )}
               </span>
 
               <div className="stat-pills">
-                <span className="stat-pill emerald">
-                  {clearedCount}/{totalBatchCount} locked in
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ padding: 3 }}
-                  onClick={onExitSession}
-                  title="Back to Roadmap"
-                  aria-label="Exit practice session"
-                >
-                  <X size={14} />
-                </button>
+                {isEndless ? (
+                  <>
+                    <span className="stat-pill emerald">
+                      {clearedCount} done{endlessNewCount > 0 ? ` · +${endlessNewCount} new` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: '3px 8px', fontSize: 11.5 }}
+                      onClick={onFinishEndless}
+                      title="Finish endless stream and view summary"
+                    >
+                      <Flag size={12} />
+                      <span>Finish</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="stat-pill emerald">
+                      {clearedCount}/{totalBatchCount} locked in
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ padding: 3 }}
+                      onClick={onExitSession}
+                      title="Back to Roadmap"
+                      aria-label="Exit practice session"
+                    >
+                      <X size={14} />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -838,7 +1109,7 @@ export function LearnHud({
                     type="button"
                     className="btn"
                     onClick={onRecenterTarget}
-                    title="Re-center globe on highlighted country"
+                    title="Re-center globe on highlighted country (Alt+C)"
                   >
                     <LocateFixed size={14} />
                   </button>
@@ -851,25 +1122,37 @@ export function LearnHud({
                       className="btn"
                       onClick={onRequestHint}
                       disabled={hintLevel >= 2}
-                      title="Show a hint"
+                      title={isTypingMode ? 'Show a hint (Alt+H)' : 'Show a hint (H)'}
                     >
                       <Lightbulb size={14} />
                       <span>Hint</span>
+                      <kbd className="kbd-hint">{isTypingMode ? '⌥H' : 'H'}</kbd>
                     </button>
                     <button
                       type="button"
                       className="btn"
                       onClick={onRevealOrSkip}
-                      title="Reveal answer and re-queue"
+                      title={
+                        isTypingMode
+                          ? 'Reveal answer and re-queue (Alt+R)'
+                          : 'Reveal answer and re-queue (R)'
+                      }
                     >
                       <SkipForward size={14} />
                       <span>Reveal</span>
+                      <kbd className="kbd-hint">{isTypingMode ? '⌥R' : 'R'}</kbd>
                     </button>
                   </>
                 ) : (
-                  <button type="button" className="btn btn-primary" onClick={onNextPracticeItem}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={onNextPracticeItem}
+                    title="Continue (Space / Enter)"
+                  >
                     <span>{wasCorrect ? 'Continue' : 'Next'}</span>
                     <ArrowRight size={14} />
+                    <kbd className="kbd-hint dark">{isTypingMode ? '↵' : 'Space'}</kbd>
                   </button>
                 )}
               </div>
@@ -981,13 +1264,15 @@ export function LearnHud({
         </div>
         <div>
           <h2 className="summary-title">
-            {sessionKind === 'review'
-              ? 'Review Complete'
-              : sessionKind === 'drill'
-                ? 'Drill Complete'
-                : sessionKind === 'snowball'
-                  ? 'Snowball Complete'
-                  : 'Lesson Complete'}
+            {sessionKind === 'endless'
+              ? 'Endless Session Complete'
+              : sessionKind === 'review'
+                ? 'Review Complete'
+                : sessionKind === 'drill'
+                  ? 'Drill Complete'
+                  : sessionKind === 'snowball'
+                    ? 'Snowball Complete'
+                    : 'Lesson Complete'}
           </h2>
           <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
             {sessionTitle}
@@ -1052,10 +1337,19 @@ export function LearnHud({
       </div>
 
       <div className="summary-actions">
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ flex: '1 1 100%' }}
+          onClick={onStartSmartEndless}
+        >
+          <InfinityIcon size={15} />
+          <span>Continue Smart Endless</span>
+        </button>
         {poolStats.dueCount > 0 && (
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-amber-soft"
             style={{ flex: 1 }}
             onClick={() => onStartDueReview()}
           >
@@ -1066,7 +1360,7 @@ export function LearnHud({
         {poolStats.newCount > 0 && (
           <button
             type="button"
-            className={`btn ${poolStats.dueCount === 0 ? 'btn-primary' : ''}`}
+            className="btn"
             style={{ flex: 1 }}
             onClick={() => onStartNextLesson()}
           >
@@ -1081,7 +1375,7 @@ export function LearnHud({
         {learnedTotalCount > 0 && effectiveDrillCount > 0 && (
           <button
             type="button"
-            className={`btn ${poolStats.dueCount === 0 && poolStats.newCount === 0 ? 'btn-primary' : 'btn-teal-soft'}`}
+            className="btn btn-teal-soft"
             style={{ flex: 1 }}
             onClick={() => onStartDrillKnown()}
           >

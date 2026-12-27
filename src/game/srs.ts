@@ -576,6 +576,152 @@ export function pickSnowballMixCountries(
   return ranked.slice(0, maxMixCount);
 }
 
+export type EndlessPickReason = 'retry' | 'due' | 'new' | 'reinforce';
+
+export interface EndlessPick {
+  country: CountryMeta;
+  stepMode: 'pinpoint' | 'identify';
+  needsIntro: boolean;
+  reason: EndlessPickReason;
+}
+
+export interface EndlessSchedulerInput {
+  pool: CountryMeta[];
+  store: SrsStore;
+  dataset: WorldGeoDataset;
+  recallStyle: LearnRecallStyle;
+  recentIds: string[];
+  recentOutcomes: boolean[];
+  turnsSinceLastNew: number;
+  turnCount: number;
+  now?: number;
+}
+
+/**
+ * Intelligent endless review scheduler:
+ * - Prioritizes overdue SRS cards first.
+ * - Dynamically unlocks a neighboring unseen country when recall confidence is strong
+ *   and the active `learning` backlog is manageable.
+ * - Otherwise reinforces the weakest / least-recently-reviewed known countries.
+ */
+export function pickNextEndlessCard({
+  pool,
+  store,
+  dataset,
+  recallStyle,
+  recentIds,
+  recentOutcomes,
+  turnsSinceLastNew,
+  turnCount,
+  now = Date.now(),
+}: EndlessSchedulerInput): EndlessPick | null {
+  if (pool.length === 0) return null;
+
+  const recentSet = new Set(recentIds);
+  const immediateAvoid = new Set(recentIds.slice(-2));
+  const unseen = pool.filter((c) => getMasteryTier(store.cards[c.id]) === 'new');
+  const learned = pool.filter((c) => getMasteryTier(store.cards[c.id]) !== 'new');
+  const activeLearningCount = pool.filter(
+    (c) => getMasteryTier(store.cards[c.id]) === 'learning',
+  ).length;
+
+  const chooseStepMode = (
+    countryId: string,
+    isBrandNew: boolean,
+  ): 'pinpoint' | 'identify' => {
+    if (recallStyle === 'pinpoint') return 'pinpoint';
+    if (recallStyle === 'identify') return 'identify';
+    if (isBrandNew) return 'pinpoint';
+    const card = store.cards[countryId];
+    const box = card?.box ?? 0;
+    // Familiar+ leans Identify (fly-to-name); Learning leans Pinpoint — with variety every few turns
+    if (box >= 2) return turnCount % 3 === 0 ? 'pinpoint' : 'identify';
+    return turnCount % 2 === 1 ? 'identify' : 'pinpoint';
+  };
+
+  // 1. Overdue SRS cards first (skip the last 1-2 shown so we never double-hit immediately)
+  const due = getDueCountries(pool, store, now);
+  const eligibleDue = due.filter((c) => !immediateAvoid.has(c.id));
+  const chosenDue = eligibleDue[0] ?? (due.length > 0 && learned.length <= 2 ? due[0] : undefined);
+  if (chosenDue) {
+    return {
+      country: chosenDue,
+      stepMode: chooseStepMode(chosenDue.id, false),
+      needsIntro: false,
+      reason: 'due',
+    };
+  }
+
+  // 2. Confidence-gated new country introduction
+  const windowSlice = recentOutcomes.slice(-6);
+  const recentAcc =
+    windowSlice.length > 0
+      ? windowSlice.filter(Boolean).length / windowSlice.length
+      : 1;
+  const lastWasMiss =
+    windowSlice.length > 0 && windowSlice[windowSlice.length - 1] === false;
+
+  const readyToUnlockNew =
+    unseen.length > 0 &&
+    (learned.length === 0 ||
+      (learned.length < 3 && !lastWasMiss && turnsSinceLastNew >= 1) ||
+      (windowSlice.length >= 2 &&
+        recentAcc >= 0.72 &&
+        !lastWasMiss &&
+        activeLearningCount <= 6 &&
+        turnsSinceLastNew >= 2));
+
+  if (readyToUnlockNew) {
+    const nextBatch = pickNextLearnBatch(pool, store, dataset, 1, now);
+    const chosenNew = nextBatch[0] ?? unseen[0];
+    if (chosenNew) {
+      return {
+        country: chosenNew,
+        stepMode: chooseStepMode(chosenNew.id, true),
+        needsIntro: true,
+        reason: 'new',
+      };
+    }
+  }
+
+  // 3. Reinforce known countries (weakest box + least recently reviewed, rotating past recentIds)
+  if (learned.length > 0) {
+    const nonRecent = learned.filter((c) => !recentSet.has(c.id));
+    const candidates =
+      nonRecent.length > 0
+        ? nonRecent
+        : learned.filter((c) => !immediateAvoid.has(c.id)).length > 0
+          ? learned.filter((c) => !immediateAvoid.has(c.id))
+          : learned;
+
+    const ranked = [...candidates].sort((a, b) => {
+      const ca = store.cards[a.id];
+      const cb = store.cards[b.id];
+      const boxA = ca?.box ?? 0;
+      const boxB = cb?.box ?? 0;
+      if (boxA !== boxB) return boxA - boxB;
+      return (ca?.lastReviewedAt ?? 0) - (cb?.lastReviewedAt ?? 0);
+    });
+
+    const chosen = ranked[0];
+    return {
+      country: chosen,
+      stepMode: chooseStepMode(chosen.id, false),
+      needsIntro: false,
+      reason: 'reinforce',
+    };
+  }
+
+  // Fallback: introduce first unseen country if pool had no learned cards
+  const fallback = pickNextLearnBatch(pool, store, dataset, 1, now)[0] ?? pool[0];
+  return {
+    country: fallback,
+    stepMode: chooseStepMode(fallback.id, true),
+    needsIntro: true,
+    reason: 'new',
+  };
+}
+
 /** Find the 3 nearest neighboring sovereign countries for spatial anchoring during Guided Tour */
 export function getNearbyCountries(
   country: CountryMeta,

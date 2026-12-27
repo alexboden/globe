@@ -54,10 +54,12 @@ import {
   loadSrsStore,
   markCountryAsKnown,
   pickDrillKnownBatch,
+  pickNextEndlessCard,
   pickNextLearnBatch,
   pickSnowballMixCountries,
   qualityFromAttempt,
   type DrillFilter,
+  type EndlessPickReason,
   type LearnBatchSize,
   type LearnRecallStyle,
   type SrsStore,
@@ -170,12 +172,29 @@ export default function App() {
   const [learnSnowballMix, setLearnSnowballMix] = useState<boolean>(true);
   const [learnDrillFilter, setLearnDrillFilter] = useState<DrillFilter>('all-learned');
   const [learnSessionKind, setLearnSessionKind] = useState<
-    'lesson' | 'snowball' | 'review' | 'drill'
+    'lesson' | 'snowball' | 'review' | 'drill' | 'endless'
   >('lesson');
+  const learnSessionKindRef = useRef(learnSessionKind);
+  learnSessionKindRef.current = learnSessionKind;
   const [learnSessionTitle, setLearnSessionTitle] = useState('');
   const [learnActiveCluster, setLearnActiveCluster] = useState<SubregionCluster | null>(null);
   const [learnTourCountries, setLearnTourCountries] = useState<CountryMeta[]>([]);
   const [learnTourIndex, setLearnTourIndex] = useState(0);
+  const [endlessIntroCountry, setEndlessIntroCountry] = useState<CountryMeta | null>(null);
+  const [endlessReason, setEndlessReason] = useState<EndlessPickReason | null>(null);
+  const [endlessNewCount, setEndlessNewCount] = useState(0);
+  const [endlessDoneCount, setEndlessDoneCount] = useState(0);
+  const endlessTurnRef = useRef(0);
+  const endlessTurnsSinceNewRef = useRef(0);
+  const endlessRecentIdsRef = useRef<string[]>([]);
+  const endlessRecentOutcomesRef = useRef<boolean[]>([]);
+  const endlessRequeueRef = useRef<
+    { country: CountryMeta; stepMode: 'pinpoint' | 'identify'; dueAtTurn: number }[]
+  >([]);
+  const endlessPendingIntroRef = useRef<{
+    country: CountryMeta;
+    stepMode: 'pinpoint' | 'identify';
+  } | null>(null);
   const [learnPracticeQueue, setLearnPracticeQueue] = useState<
     { stepId: string; country: CountryMeta; isRequeue: boolean; stepMode: 'pinpoint' | 'identify' }[]
   >([]);
@@ -448,6 +467,7 @@ export default function App() {
       } else if (nextMode === 'learn') {
         setLearnPhase('hub');
         setLearnActiveCluster(null);
+        setEndlessIntroCountry(null);
         const preset = getCameraForSelection(poolSelection, customLists);
         globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 700);
       } else if (nextMode === 'explore') {
@@ -489,6 +509,7 @@ export default function App() {
         clearTimers();
         setLearnPhase('hub');
         setLearnActiveCluster(null);
+        setEndlessIntroCountry(null);
         const preset = getCameraForSelection(nextSel, listsOverride);
         globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750);
       } else {
@@ -832,6 +853,8 @@ export default function App() {
       learnBatchCountriesRef.current = countries;
       learnFirstPassLoggedRef.current = new Set();
       learnPendingRequeueRef.current = false;
+      setEndlessIntroCountry(null);
+      setEndlessReason(null);
       setLearnSessionKind(kind);
       if (titleOverride) setLearnSessionTitle(titleOverride);
       setLearnPracticeQueue(q);
@@ -1034,9 +1057,224 @@ export default function App() {
     [learnTourCountries, learnTourIndex, showToast],
   );
 
+  const loadNextEndlessStep = useCallback(
+    (prevWasZoomedIn = false) => {
+      clearTimers();
+      endlessTurnRef.current += 1;
+      const turn = endlessTurnRef.current;
+
+      setLearnAttemptsUsed(0);
+      setLearnHintLevel(0);
+      setLearnAwaitingNext(false);
+      setLearnLastWasCorrect(null);
+      setLearnSessionColors({});
+
+      // 1. Check if any missed/multi-try country in this endless run is ready for retry
+      const retryIdx = endlessRequeueRef.current.findIndex((item) => item.dueAtTurn <= turn);
+      if (retryIdx !== -1) {
+        const [retry] = endlessRequeueRef.current.splice(retryIdx, 1);
+        endlessTurnsSinceNewRef.current += 1;
+        endlessRecentIdsRef.current = [...endlessRecentIdsRef.current.slice(-5), retry.country.id];
+        setEndlessIntroCountry(null);
+        setEndlessReason('retry');
+        setLearnPracticeQueue([
+          {
+            stepId: `${retry.country.id}:endless:${turn}`,
+            country: retry.country,
+            isRequeue: true,
+            stepMode: retry.stepMode,
+          },
+        ]);
+        if (retry.stepMode === 'identify') {
+          globeRef.current?.flyToCountry(retry.country.id, 740);
+        } else if (prevWasZoomedIn) {
+          const preset = getCameraForSelection(poolSelection, customLists);
+          globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 740);
+        }
+        return;
+      }
+
+      // 2. Ask the intelligent scheduler for the next due / new / reinforce card
+      const pick = pickNextEndlessCard({
+        pool,
+        store: srsStoreRef.current,
+        dataset,
+        recallStyle: learnRecallStyle,
+        recentIds: endlessRecentIdsRef.current,
+        recentOutcomes: endlessRecentOutcomesRef.current,
+        turnsSinceLastNew: endlessTurnsSinceNewRef.current,
+        turnCount: turn,
+      });
+
+      if (!pick) {
+        setLearnPhase('hub');
+        return;
+      }
+
+      if (pick.needsIntro) {
+        endlessTurnsSinceNewRef.current = 0;
+        endlessPendingIntroRef.current = {
+          country: pick.country,
+          stepMode: pick.stepMode,
+        };
+        setEndlessNewCount((n) => n + 1);
+        setEndlessIntroCountry(pick.country);
+        setEndlessReason('new');
+        setLearnPracticeQueue([]);
+        globeRef.current?.flyToCountry(pick.country.id, 780);
+        return;
+      }
+
+      endlessTurnsSinceNewRef.current += 1;
+      endlessRecentIdsRef.current = [...endlessRecentIdsRef.current.slice(-5), pick.country.id];
+      setEndlessIntroCountry(null);
+      setEndlessReason(pick.reason);
+      setLearnPracticeQueue([
+        {
+          stepId: `${pick.country.id}:endless:${turn}`,
+          country: pick.country,
+          isRequeue: false,
+          stepMode: pick.stepMode,
+        },
+      ]);
+
+      if (pick.stepMode === 'identify') {
+        globeRef.current?.flyToCountry(pick.country.id, 740);
+      } else if (prevWasZoomedIn || turn === 1) {
+        const preset = getCameraForSelection(poolSelection, customLists);
+        globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 740);
+      }
+    },
+    [clearTimers, pool, dataset, learnRecallStyle, poolSelection, customLists, getCameraForSelection],
+  );
+
+  const startSmartEndless = useCallback(() => {
+    clearTimers();
+    if (pool.length === 0) return;
+
+    learnFirstPassLoggedRef.current = new Set();
+    learnPendingRequeueRef.current = false;
+    learnBatchCountriesRef.current = pool;
+    endlessTurnRef.current = 0;
+    endlessTurnsSinceNewRef.current = 0;
+    endlessRecentIdsRef.current = [];
+    endlessRecentOutcomesRef.current = [];
+    endlessRequeueRef.current = [];
+    endlessPendingIntroRef.current = null;
+
+    setLearnActiveCluster(null);
+    setLearnSessionKind('endless');
+    learnSessionKindRef.current = 'endless';
+    setLearnSessionTitle(selectionLabel);
+    setEndlessNewCount(0);
+    setEndlessDoneCount(0);
+    setEndlessIntroCountry(null);
+    setEndlessReason(null);
+    setLearnSummaryMap({});
+    setLearnClearedIds(new Set());
+    setLearnSessionColors({});
+    setFeedback(null);
+    setLearnPhase('practice');
+
+    loadNextEndlessStep(true);
+  }, [clearTimers, pool, selectionLabel, loadNextEndlessStep]);
+
+  const handleEndlessIntroContinue = useCallback(() => {
+    const pending = endlessPendingIntroRef.current;
+    if (!pending) {
+      loadNextEndlessStep(true);
+      return;
+    }
+    endlessPendingIntroRef.current = null;
+    endlessRecentIdsRef.current = [...endlessRecentIdsRef.current.slice(-5), pending.country.id];
+    setEndlessIntroCountry(null);
+    setEndlessReason('new');
+    setLearnPracticeQueue([
+      {
+        stepId: `${pending.country.id}:endless:${endlessTurnRef.current}`,
+        country: pending.country,
+        isRequeue: false,
+        stepMode: pending.stepMode,
+      },
+    ]);
+    setLearnSummaryMap((prev) => ({
+      ...prev,
+      [pending.country.id]: prev[pending.country.id] ?? {
+        country: pending.country,
+        firstPassClean: true,
+        requeuedCount: 0,
+      },
+    }));
+
+    if (pending.stepMode === 'pinpoint') {
+      // Pull camera out to continent/selection view so locating the country tests real spatial memory
+      const cam =
+        poolSelection === 'World'
+          ? REGION_CAMERA_PRESETS[pending.country.continent]
+          : getCameraForSelection(poolSelection, customLists);
+      globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 740);
+    } else {
+      globeRef.current?.flyToCountry(pending.country.id, 650);
+    }
+  }, [loadNextEndlessStep, poolSelection, customLists, getCameraForSelection]);
+
+  const handleEndlessIntroMarkKnown = useCallback(
+    (country: CountryMeta) => {
+      const { store, card } = markCountryAsKnown(srsStoreRef.current, country.id);
+      srsStoreRef.current = store;
+      setSrsStore(store);
+      endlessPendingIntroRef.current = null;
+      endlessRecentIdsRef.current = [...endlessRecentIdsRef.current.slice(-5), country.id];
+      endlessRecentOutcomesRef.current = [...endlessRecentOutcomesRef.current.slice(-7), true];
+      setLearnSummaryMap((prev) => ({
+        ...prev,
+        [country.id]: {
+          country,
+          firstPassClean: true,
+          requeuedCount: 0,
+          skippedAsKnown: true,
+        },
+      }));
+      sfx.playCorrect(2);
+      showToast(
+        'correct',
+        `${iso2ToFlag(country.iso2)} ${country.name} marked Familiar`,
+        `Next review in ${formatIntervalHours(card.intervalHours)}`,
+        1600,
+      );
+      loadNextEndlessStep(true);
+    },
+    [showToast, loadNextEndlessStep],
+  );
+
+  const handleFinishEndless = useCallback(() => {
+    clearTimers();
+    endlessPendingIntroRef.current = null;
+    setEndlessIntroCountry(null);
+    setFeedback(null);
+    setLearnAwaitingNext(false);
+    setLearnLastWasCorrect(null);
+
+    if (Object.keys(learnSummaryMap).length > 0) {
+      setLearnPhase('complete');
+      sfx.playComplete();
+    } else {
+      setLearnPhase('hub');
+    }
+    const preset = getCameraForSelection(poolSelection, customLists);
+    globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 780);
+  }, [clearTimers, learnSummaryMap, poolSelection, customLists, getCameraForSelection]);
+
   const advanceLearnPractice = useCallback(() => {
     clearTimers();
     const curQueue = learnQueueRef.current;
+
+    if (learnSessionKindRef.current === 'endless') {
+      const prevMode = curQueue[0]?.stepMode;
+      loadNextEndlessStep(prevMode === 'identify');
+      return;
+    }
+
     if (curQueue.length === 0) {
       setLearnPhase('complete');
       return;
@@ -1080,13 +1318,14 @@ export default function App() {
           : getCameraForSelection(poolSelection, customLists);
       globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 740);
     }
-  }, [clearTimers, learnActiveCluster, pool, dataset, poolSelection, customLists, getCameraForSelection]);
+  }, [clearTimers, loadNextEndlessStep, learnActiveCluster, pool, dataset, poolSelection, customLists, getCameraForSelection]);
 
   const resolveLearnPracticeItem = useCallback(
     (correct: boolean, attempts: number, usedHint: boolean, autoAdvance: boolean) => {
       const activeItem = learnQueueRef.current[0];
       if (!activeItem) return;
       const country = activeItem.country;
+      const isEndless = learnSessionKindRef.current === 'endless';
       const isCleanFirstTry = correct && attempts <= 1 && !usedHint;
       const isFirstPass = !learnFirstPassLoggedRef.current.has(country.id);
 
@@ -1114,21 +1353,40 @@ export default function App() {
         }
       }
 
+      if (isEndless) {
+        endlessRecentOutcomesRef.current = [
+          ...endlessRecentOutcomesRef.current.slice(-7),
+          isCleanFirstTry,
+        ];
+        setLearnSummaryMap((prev) => ({
+          ...prev,
+          [country.id]: prev[country.id] ?? {
+            country,
+            firstPassClean: isCleanFirstTry,
+            requeuedCount: 0,
+          },
+        }));
+      }
+
       setLearnAwaitingNext(true);
       setLearnLastWasCorrect(correct);
 
       if (isCleanFirstTry) {
         learnPendingRequeueRef.current = false;
-        setLearnClearedIds((prev) => {
-          const next = new Set(prev);
-          next.add(activeItem.stepId);
-          return next;
-        });
+        if (isEndless) {
+          setEndlessDoneCount((n) => n + 1);
+        } else {
+          setLearnClearedIds((prev) => {
+            const next = new Set(prev);
+            next.add(activeItem.stepId);
+            return next;
+          });
+        }
         setLearnSessionColors((prev) => ({
           ...prev,
           [country.id]: prev[country.id] ?? 'correct',
         }));
-        sfx.playCorrect(learnClearedIds.size + 1);
+        sfx.playCorrect((isEndless ? endlessDoneCount : learnClearedIds.size) + 1);
         showToast(
           'correct',
           `${iso2ToFlag(country.iso2)} ${country.name}!`,
@@ -1138,8 +1396,18 @@ export default function App() {
           1900,
         );
       } else if (correct) {
-        // Solved on 2nd/3rd try or with hint: mark amber/orange & re-queue once so learner nails it clean
-        learnPendingRequeueRef.current = true;
+        // Solved on 2nd/3rd try or with hint: mark amber/orange & re-queue so learner nails it clean
+        if (isEndless) {
+          if (!endlessRequeueRef.current.some((r) => r.country.id === country.id)) {
+            endlessRequeueRef.current.push({
+              country,
+              stepMode: activeItem.stepMode,
+              dueAtTurn: endlessTurnRef.current + 3,
+            });
+          }
+        } else {
+          learnPendingRequeueRef.current = true;
+        }
         setLearnSessionColors((prev) => ({
           ...prev,
           [country.id]: attempts === 2 ? 'correct2' : 'correct3',
@@ -1164,7 +1432,17 @@ export default function App() {
         );
       } else {
         // Missed / revealed: re-queue & fly to country so user sees its location clearly
-        learnPendingRequeueRef.current = true;
+        if (isEndless) {
+          if (!endlessRequeueRef.current.some((r) => r.country.id === country.id)) {
+            endlessRequeueRef.current.push({
+              country,
+              stepMode: activeItem.stepMode,
+              dueAtTurn: endlessTurnRef.current + 3,
+            });
+          }
+        } else {
+          learnPendingRequeueRef.current = true;
+        }
         setLearnSessionColors((prev) => ({
           ...prev,
           [country.id]: 'correct3',
@@ -1191,7 +1469,7 @@ export default function App() {
         }, 1050);
       }
     },
-    [srsStore, learnClearedIds.size, showToast, clearTimers, advanceLearnPractice],
+    [srsStore, endlessDoneCount, learnClearedIds.size, showToast, clearTimers, advanceLearnPractice],
   );
 
   const handleLearnTextSubmit = useCallback(
@@ -1640,6 +1918,12 @@ export default function App() {
         return map;
       }
 
+      // Smart Endless inline New Country Intro card: spotlight the newly unlocked country
+      if (endlessIntroCountry) {
+        map.set(endlessIntroCountry.id, 'target');
+        return map;
+      }
+
       // Learn practice phase: keep countries uncolored while they still have a pending Pinpoint step
       // (so retries aren't given away in yellow/orange), while still showing the brief feedback flash right after answering.
       const activeItem = learnPracticeQueue[0];
@@ -1716,6 +2000,7 @@ export default function App() {
     srsStore,
     learnTourCountries,
     learnTourIndex,
+    endlessIntroCountry,
     learnSessionColors,
     learnPracticeQueue,
     learnAwaitingNext,
@@ -1858,7 +2143,7 @@ export default function App() {
           mode === 'identify' ||
           mode === 'capitals' ||
           mode === 'blitz' ||
-          (mode === 'learn' && learnPhase === 'practice')
+          (mode === 'learn' && learnPhase === 'practice' && !endlessIntroCountry)
         }
         onCountryClick={handleGlobeCountryClick}
         onHoverChange={setHoverInfo}
@@ -2008,9 +2293,16 @@ export default function App() {
             onTourNext={handleLearnTourNext}
             onTourMarkKnown={handleLearnTourMarkKnown}
             onTourStartPractice={handleLearnTourStartPractice}
+            endlessIntroCountry={endlessIntroCountry}
+            endlessReason={endlessReason}
+            endlessNewCount={endlessNewCount}
+            onStartSmartEndless={startSmartEndless}
+            onEndlessIntroContinue={handleEndlessIntroContinue}
+            onEndlessIntroMarkKnown={handleEndlessIntroMarkKnown}
+            onFinishEndless={handleFinishEndless}
             activeStepMode={learnPracticeQueue[0]?.stepMode ?? 'pinpoint'}
             currentTarget={learnPracticeQueue[0]?.country ?? null}
-            clearedCount={learnClearedIds.size}
+            clearedCount={learnSessionKind === 'endless' ? endlessDoneCount : learnClearedIds.size}
             totalBatchCount={learnBatchTotal}
             isRequeuedItem={Boolean(learnPracticeQueue[0]?.isRequeue)}
             attemptsUsed={learnAttemptsUsed}
