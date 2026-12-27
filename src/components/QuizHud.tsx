@@ -48,6 +48,7 @@ interface QuizHudProps {
   onNextQuestion: () => void;
   onRecenter: () => void;
   onRestart: () => void;
+  onNotifySetting?: (message: string) => void;
 }
 
 export function QuizHud({
@@ -75,6 +76,7 @@ export function QuizHud({
   onNextQuestion,
   onRecenter,
   onRestart,
+  onNotifySetting,
 }: QuizHudProps) {
   const [inputValue, setInputValue] = useState('');
   const [shake, setShake] = useState(false);
@@ -514,7 +516,13 @@ export function QuizHud({
                 padding: '5px 9px',
                 color: showSuggestions ? 'var(--accent-gold)' : 'var(--text-muted)',
               }}
-              onClick={() => setShowSuggestions((s) => !s)}
+              onClick={() => {
+                const next = !showSuggestions;
+                setShowSuggestions(next);
+                onNotifySetting?.(
+                  next ? 'Autocomplete suggestions enabled' : 'Autocomplete suggestions disabled',
+                );
+              }}
               title="Toggle autocomplete suggestions"
             >
               Auto {showSuggestions ? 'ON' : 'OFF'}

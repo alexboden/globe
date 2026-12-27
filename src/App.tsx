@@ -136,8 +136,11 @@ export default function App() {
     clientY: 0,
   });
 
-  // Shared feedback toast & post-guess country fact card
+  // Shared feedback toast, setting change toast, & post-guess country fact card
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
+  const [settingToast, setSettingToast] = useState<{ id: number; text: string } | null>(null);
+  const settingToastTimerRef = useRef<number | null>(null);
+  const settingToastIdRef = useRef(1);
   const [activeFact, setActiveFact] = useState<ActiveCountryFact | null>(null);
   const factIdRef = useRef(1);
 
@@ -287,6 +290,17 @@ export default function App() {
     },
     [],
   );
+
+  const showSettingToast = useCallback((text: string, ms = 1900) => {
+    if (settingToastTimerRef.current !== null) {
+      window.clearTimeout(settingToastTimerRef.current);
+    }
+    const id = ++settingToastIdRef.current;
+    setSettingToast({ id, text });
+    settingToastTimerRef.current = window.setTimeout(() => {
+      setSettingToast((cur) => (cur?.id === id ? null : cur));
+    }, ms);
+  }, []);
 
   const showCountryFact = useCallback((country: CountryMeta) => {
     const fact = pickRandomCountryFact(country.iso2);
@@ -2202,9 +2216,19 @@ export default function App() {
           onOpenRecordsModal={() => setRecordsModalOpen(true)}
           srsDueCount={globalSrsDueCount}
           theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === 'oceanic' ? 'midnight' : 'oceanic'))}
+          onToggleTheme={() => {
+            const next = theme === 'oceanic' ? 'midnight' : 'oceanic';
+            setTheme(next);
+            showSettingToast(
+              next === 'midnight' ? 'Switched to Midnight Globe' : 'Switched to Oceanic Atlas',
+            );
+          }}
           soundEnabled={soundEnabled}
-          onToggleSound={() => setSoundEnabled((s) => !s)}
+          onToggleSound={() => {
+            const next = !soundEnabled;
+            setSoundEnabled(next);
+            showSettingToast(next ? 'Sound effects enabled' : 'Sound effects muted');
+          }}
         />
 
         {/* Quiz Modes: Pinpoint, Identify, Capitals */}
@@ -2236,6 +2260,7 @@ export default function App() {
               if (currentTarget) globeRef.current?.flyToCountry(currentTarget.id, 650);
             }}
             onRestart={() => startQuizRound(mode, poolSelection, roundLength, capitalsSubMode)}
+            onNotifySetting={showSettingToast}
           />
         )}
 
@@ -2288,7 +2313,11 @@ export default function App() {
             elapsedSeconds={blitzElapsed}
             finished={blitzFinished}
             autoPan={blitzAutoPan}
-            onToggleAutoPan={() => setBlitzAutoPan((v) => !v)}
+            onToggleAutoPan={() => {
+              const next = !blitzAutoPan;
+              setBlitzAutoPan(next);
+              showSettingToast(next ? 'Auto-pan enabled' : 'Auto-pan disabled');
+            }}
             personalBest={currentBlitzRecord}
             recordBadges={lastBlitzRecordBadges}
             feedback={feedback}
@@ -2314,13 +2343,39 @@ export default function App() {
             srsStore={srsStore}
             dataset={dataset}
             recallStyle={learnRecallStyle}
-            onRecallStyleChange={setLearnRecallStyle}
+            onRecallStyleChange={(style) => {
+              setLearnRecallStyle(style);
+              showSettingToast(
+                style === 'mixed'
+                  ? 'Recall set to Mix (Pinpoint + Name It)'
+                  : style === 'pinpoint'
+                    ? 'Recall set to Pinpoint only'
+                    : 'Recall set to Name It only',
+              );
+            }}
             batchSize={learnBatchSize}
-            onBatchSizeChange={setLearnBatchSize}
+            onBatchSizeChange={(sz) => {
+              setLearnBatchSize(sz);
+              showSettingToast(sz === 'all' ? 'Batch size set to All' : `Batch size set to ${sz}`);
+            }}
             snowballMix={learnSnowballMix}
-            onSnowballMixChange={setLearnSnowballMix}
+            onSnowballMixChange={(enabled) => {
+              setLearnSnowballMix(enabled);
+              showSettingToast(
+                enabled
+                  ? 'Snowball mix enabled (blends known countries)'
+                  : 'Snowball mix disabled (new countries only)',
+              );
+            }}
             drillFilter={learnDrillFilter}
-            onDrillFilterChange={setLearnDrillFilter}
+            onDrillFilterChange={(filter) => {
+              setLearnDrillFilter(filter);
+              showSettingToast(
+                filter === 'all-learned'
+                  ? 'Drill filter: All learned countries'
+                  : `Drill filter: ${filter.charAt(0).toUpperCase() + filter.slice(1)}`,
+              );
+            }}
             sessionTitle={learnSessionTitle}
             sessionKind={learnSessionKind}
             tourCountries={learnTourCountries}
@@ -2490,13 +2545,42 @@ export default function App() {
             globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 700);
           }}
           showMicrostateDots={showMicrostateDots}
-          onToggleMicrostateDots={() => setShowMicrostateDots((v) => !v)}
+          onToggleMicrostateDots={() => {
+            const next = !showMicrostateDots;
+            setShowMicrostateDots(next);
+            showSettingToast(
+              next ? 'Showing microstate locator rings' : 'Hiding microstate locator rings',
+            );
+          }}
           showWaterLabels={showWaterLabels}
-          onToggleWaterLabels={() => setShowWaterLabels((v) => !v)}
+          onToggleWaterLabels={() => {
+            const next = !showWaterLabels;
+            setShowWaterLabels(next);
+            showSettingToast(
+              next ? 'Showing bodies of water labels' : 'Hiding bodies of water labels',
+            );
+          }}
           showLabelsToggle={mode === 'explore'}
           labelsEnabled={exploreLabelsEnabled}
-          onToggleLabels={() => setExploreLabelsEnabled((v) => !v)}
+          onToggleLabels={() => {
+            const next = !exploreLabelsEnabled;
+            setExploreLabelsEnabled(next);
+            showSettingToast(next ? 'Showing country labels' : 'Hiding country labels');
+          }}
         />
+
+        {/* Global transient setting confirmation pill (visible in all modes/phases) */}
+        {settingToast && (
+          <div
+            key={settingToast.id}
+            className="setting-toast glass-panel"
+            role="status"
+            aria-live="polite"
+          >
+            <span className="setting-toast-dot" />
+            <span>{settingToast.text}</span>
+          </div>
+        )}
 
         {/* Practice Lists Manager & Editor Modal */}
         {listsModalOpen && (
