@@ -1640,11 +1640,19 @@ export default function App() {
         return map;
       }
 
-      // Learn practice phase
+      // Learn practice phase: keep countries uncolored while they still have a pending Pinpoint step
+      // (so retries aren't given away in yellow/orange), while still showing the brief feedback flash right after answering.
+      const activeItem = learnPracticeQueue[0];
+      const pendingPinpointIds = new Set(
+        learnPracticeQueue
+          .filter((item) => item.stepMode === 'pinpoint')
+          .map((item) => item.country.id),
+      );
       for (const [cid, st] of Object.entries(learnSessionColors)) {
+        const isActiveFeedback = Boolean(learnAwaitingNext && activeItem?.country.id === cid);
+        if (pendingPinpointIds.has(cid) && !isActiveFeedback) continue;
         map.set(cid, st);
       }
-      const activeItem = learnPracticeQueue[0];
       if (activeItem) {
         if (learnAwaitingNext && learnLastWasCorrect === false) {
           map.set(activeItem.country.id, 'missed');
