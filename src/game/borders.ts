@@ -22,6 +22,7 @@ const MANUAL_ADD_BORDERS: [string, string][] = [
   ['275', '376'], // Palestine <-> Israel
   ['275', '400'], // Palestine <-> Jordan
   ['275', '818'], // Palestine <-> Egypt
+  ['072', '894'], // Botswana <-> Zambia (Kazungula border)
 ];
 
 /** Remove overseas-territory border artifacts (e.g. France <-> Brazil/Suriname via French Guiana) */
@@ -214,15 +215,47 @@ export function generateBorderChainChallenge(
     }
   }
 
-  // Fallback: relax hop constraints (e.g., smaller custom lists or North America)
+  // Fallback: relax minHops (e.g., smaller custom lists or North America) while respecting rng & maxHops
+  const fallbackMin = Math.min(2, maxHops);
   for (let attempt = 0; attempt < 25; attempt++) {
     const start = candidates[Math.floor(rng() * candidates.length)];
-    for (const end of candidates) {
-      if (end.id === start.id) continue;
-      const path = findShortestBorderPath(start.id, end.id, poolIds);
-      if (path && path.length >= 3) {
-        return { start, end, optimalPath: path, parHops: path.length - 1 };
+    const dist = new Map<string, number>([[start.id, 0]]);
+    const parent = new Map<string, string>();
+    const queue: string[] = [start.id];
+    let head = 0;
+
+    while (head < queue.length) {
+      const cur = queue[head++];
+      const d = dist.get(cur)!;
+      if (d >= maxHops) continue;
+      for (const nxt of graph.get(cur) ?? []) {
+        if (!poolIds.has(nxt) || dist.has(nxt)) continue;
+        dist.set(nxt, d + 1);
+        parent.set(nxt, cur);
+        queue.push(nxt);
       }
+    }
+
+    const validEnds = [...dist.entries()].filter(
+      ([, d]) => d >= fallbackMin && d <= maxHops,
+    );
+    if (validEnds.length > 0) {
+      const [endId] = validEnds[Math.floor(rng() * validEnds.length)];
+      const end = COUNTRY_BY_ID[endId];
+      if (!end) continue;
+      const optimalPath: string[] = [endId];
+      let node = endId;
+      while (parent.has(node)) {
+        node = parent.get(node)!;
+        optimalPath.push(node);
+      }
+      optimalPath.reverse();
+      return {
+        start,
+        end,
+        optimalPath,
+        parHops: optimalPath.length - 1,
+      };
     }
   }
 

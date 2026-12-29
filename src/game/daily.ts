@@ -91,7 +91,7 @@ export function buildDailyShareText(record: DailyCompletionRecord): string {
     .map((e) => {
       if (!e.correct) return '🟥';
       if (e.attempts <= 1 && !e.usedHint) return '🟩';
-      if (e.attempts === 2 || e.usedHint) return '🟨';
+      if (e.attempts <= 2) return '🟨';
       return '🟧';
     })
     .join('');
@@ -108,12 +108,19 @@ export function createEmptyDailyStore(): DailyStore {
 }
 
 export function loadDailyStore(): DailyStore {
-  if (typeof window === 'undefined') return createEmptyDailyStore();
+  if (typeof window === 'undefined' || !window.localStorage) return createEmptyDailyStore();
   try {
     const raw = window.localStorage.getItem(DAILY_STORAGE_KEY);
     if (!raw) return createEmptyDailyStore();
     const parsed = JSON.parse(raw) as Partial<DailyStore>;
-    if (!parsed || typeof parsed !== 'object' || !parsed.completions) {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !parsed.completions ||
+      typeof parsed.completions !== 'object' ||
+      Array.isArray(parsed.completions)
+    ) {
       return createEmptyDailyStore();
     }
     return { version: 1, completions: parsed.completions };
@@ -123,7 +130,7 @@ export function loadDailyStore(): DailyStore {
 }
 
 export function saveDailyStore(store: DailyStore): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     window.localStorage.setItem(DAILY_STORAGE_KEY, JSON.stringify(store));
   } catch {

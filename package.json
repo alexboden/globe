@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node scripts/run-tests.mjs"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:perf": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "d3-geo": "^3.1.1",
@@ -20,6 +23,8 @@
     "world-atlas": "^2.0.2"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/d3-geo": "^3.1.0",
     "@types/earcut": "^2.1.4",
     "@types/geojson": "^7946.0.15",
@@ -28,7 +33,10 @@
     "@types/three": "^0.170.0",
     "@types/topojson-client": "^3.1.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "@vitest/coverage-v8": "^5.1.2",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.6.3",
-    "vite": "^6.0.3"
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2"
   }
 }

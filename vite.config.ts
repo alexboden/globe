@@ -3,6 +3,9 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  css: {
+    devSourcemap: true,
+  },
   build: {
     target: 'es2022',
     rollupOptions: {
@@ -15,7 +18,7 @@ export default defineConfig({
           if (id.includes('node_modules/d3-geo') || id.includes('node_modules/earcut')) {
             return 'vendor-geo-math';
           }
-          if (id.includes('node_modules/react') || id.includes('node_modules/lucide-react')) {
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) {
             return 'vendor-react';
           }
           return undefined;

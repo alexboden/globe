@@ -13,10 +13,16 @@ const lastFactIndexByIso2 = new Map<string, number>();
 export function loadCountryFactsMap(): Promise<FactsMap> {
   if (cachedFacts) return Promise.resolve(cachedFacts);
   if (!inflightLoad) {
-    inflightLoad = import('./countryFacts').then((mod) => {
-      cachedFacts = mod.COUNTRY_FACTS_BY_ISO2;
-      return cachedFacts;
-    });
+    inflightLoad = import('./countryFacts')
+      .then((mod) => {
+        cachedFacts = mod.COUNTRY_FACTS_BY_ISO2;
+        inflightLoad = null;
+        return cachedFacts;
+      })
+      .catch((err) => {
+        inflightLoad = null;
+        throw err;
+      });
   }
   return inflightLoad;
 }

@@ -71,7 +71,7 @@ function isOneOf<T>(val: unknown, allowed: readonly T[]): val is T {
 }
 
 export function sanitizePreferences(raw: unknown): UserPreferences {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_PREFERENCES };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_PREFERENCES };
   const p = raw as Partial<UserPreferences>;
   return {
     theme: isOneOf(p.theme, ['oceanic', 'midnight'] as const) ? p.theme : DEFAULT_PREFERENCES.theme,

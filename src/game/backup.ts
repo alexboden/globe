@@ -72,76 +72,78 @@ export interface BackupImportResult {
   payload?: GlobeBackupPayload;
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
 function hasSrsCardsObject(val: unknown): boolean {
-  return Boolean(
-    val &&
-      typeof val === 'object' &&
-      'cards' in val &&
-      typeof (val as { cards?: unknown }).cards === 'object' &&
-      (val as { cards?: unknown }).cards !== null,
-  );
+  return isPlainObject(val) && isPlainObject(val.cards);
 }
 
 export function parseAndValidateBackupJson(rawText: string): BackupImportResult {
   try {
     const parsed = JSON.parse(rawText) as Partial<GlobeBackupPayload>;
-    if (!parsed || typeof parsed !== 'object' || parsed.app !== 'globe-geo-study') {
+    if (!isPlainObject(parsed) || parsed.app !== 'globe-geo-study') {
       return { ok: false, error: 'Not a valid Globe backup file.' };
     }
 
-    const srsCountries = hasSrsCardsObject(parsed.srs?.countries)
-      ? migrateSrsStore(parsed.srs!.countries)
+    const rawSrs = isPlainObject(parsed.srs) ? parsed.srs : undefined;
+    const srsCountries = hasSrsCardsObject(rawSrs?.countries)
+      ? migrateSrsStore(rawSrs!.countries)
       : loadSrsStore('countries');
-    const srsCapitals = hasSrsCardsObject(parsed.srs?.capitals)
-      ? migrateSrsStore(parsed.srs!.capitals)
+    const srsCapitals = hasSrsCardsObject(rawSrs?.capitals)
+      ? migrateSrsStore(rawSrs!.capitals)
       : loadSrsStore('capitals');
-    const srsFlags = hasSrsCardsObject(parsed.srs?.flags)
-      ? migrateSrsStore(parsed.srs!.flags)
+    const srsFlags = hasSrsCardsObject(rawSrs?.flags)
+      ? migrateSrsStore(rawSrs!.flags)
       : loadSrsStore('flags');
 
     const rawLists = Array.isArray(parsed.customLists) ? parsed.customLists : [];
     const customLists: CustomList[] = rawLists
       .filter(
         (l): l is CustomList =>
-          Boolean(l && typeof l.id === 'string' && typeof l.name === 'string' && Array.isArray(l.countryIds)),
+          isPlainObject(l) &&
+          typeof l.id === 'string' &&
+          typeof l.name === 'string' &&
+          l.name.trim().length > 0 &&
+          Array.isArray(l.countryIds),
       )
       .map((l) => ({
         ...l,
+        name: l.name.trim(),
         countryIds: [...new Set(l.countryIds.filter((id) => Boolean(COUNTRY_BY_ID[id])))],
       }))
       .filter((l) => l.countryIds.length > 0);
 
     const studyActivity: StudyActivityStore =
-      parsed.studyActivity &&
-      typeof parsed.studyActivity === 'object' &&
-      parsed.studyActivity.days &&
-      typeof parsed.studyActivity.days === 'object'
+      isPlainObject(parsed.studyActivity) && isPlainObject(parsed.studyActivity.days)
         ? {
             version: 1,
-            days: parsed.studyActivity.days,
+            days: parsed.studyActivity.days as Record<string, number>,
             bestStreak: Number(parsed.studyActivity.bestStreak) || 0,
             updatedAt: Number(parsed.studyActivity.updatedAt) || Date.now(),
           }
         : loadStudyActivity();
 
-    const records: PersonalRecordsStore =
-      parsed.records && typeof parsed.records === 'object'
-        ? {
-            version: 1,
-            quiz: parsed.records.quiz ?? {},
-            blitz: parsed.records.blitz ?? {},
-            lifetime: {
-              totalRoundsCompleted: Number(parsed.records.lifetime?.totalRoundsCompleted) || 0,
-              totalCountriesSolved: Number(parsed.records.lifetime?.totalCountriesSolved) || 0,
-              bestAllTimeStreak: Number(parsed.records.lifetime?.bestAllTimeStreak) || 0,
-              perfectRounds: Number(parsed.records.lifetime?.perfectRounds) || 0,
-            },
-          }
-        : loadPersonalRecords();
+    const rawRecords = isPlainObject(parsed.records) ? parsed.records : undefined;
+    const rawLifetime = rawRecords && isPlainObject(rawRecords.lifetime) ? rawRecords.lifetime : undefined;
+    const records: PersonalRecordsStore = rawRecords
+      ? {
+          version: 1,
+          quiz: isPlainObject(rawRecords.quiz) ? (rawRecords.quiz as PersonalRecordsStore['quiz']) : {},
+          blitz: isPlainObject(rawRecords.blitz) ? (rawRecords.blitz as PersonalRecordsStore['blitz']) : {},
+          lifetime: {
+            totalRoundsCompleted: Number(rawLifetime?.totalRoundsCompleted) || 0,
+            totalCountriesSolved: Number(rawLifetime?.totalCountriesSolved) || 0,
+            bestAllTimeStreak: Number(rawLifetime?.bestAllTimeStreak) || 0,
+            perfectRounds: Number(rawLifetime?.perfectRounds) || 0,
+          },
+        }
+      : loadPersonalRecords();
 
     const daily: DailyStore =
-      parsed.daily && typeof parsed.daily === 'object' && parsed.daily.completions
-        ? { version: 1, completions: parsed.daily.completions }
+      isPlainObject(parsed.daily) && isPlainObject(parsed.daily.completions)
+        ? { version: 1, completions: parsed.daily.completions as DailyStore['completions'] }
         : loadDailyStore();
 
     const preferences = sanitizePreferences(parsed.preferences);
@@ -209,7 +211,14 @@ export function decodeSharedListParam(param: string): CustomList | null {
   try {
     const json = fromBase64Url(param.trim());
     const parsed = JSON.parse(json) as { n?: unknown; c?: unknown };
-    if (!parsed || typeof parsed.n !== 'string' || !Array.isArray(parsed.c)) return null;
+    if (
+      !isPlainObject(parsed) ||
+      typeof parsed.n !== 'string' ||
+      !parsed.n.trim() ||
+      !Array.isArray(parsed.c)
+    ) {
+      return null;
+    }
     const validIds = [...new Set(parsed.c.filter((id): id is string => typeof id === 'string' && Boolean(COUNTRY_BY_ID[id])))];
     if (validIds.length === 0) return null;
     return createCustomList(parsed.n, validIds);

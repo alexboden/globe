@@ -490,13 +490,23 @@ export function migrateSrsStore(raw: unknown): SrsStore {
 }
 
 export function loadSrsStore(track: LearnTrack = 'countries'): SrsStore {
-  if (typeof window === 'undefined') return createEmptySrsStore();
+  if (typeof window === 'undefined' || !window.localStorage) return createEmptySrsStore();
   try {
-    const raw = localStorage.getItem(SRS_STORAGE_KEYS[track]);
+    const raw = window.localStorage.getItem(SRS_STORAGE_KEYS[track]);
     if (!raw) return createEmptySrsStore();
-    const parsed = JSON.parse(raw) as { version?: number };
+    const parsed = JSON.parse(raw) as { version?: number; cards?: unknown };
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !parsed.cards ||
+      typeof parsed.cards !== 'object' ||
+      Array.isArray(parsed.cards)
+    ) {
+      return createEmptySrsStore();
+    }
     const migrated = migrateSrsStore(parsed);
-    if (parsed?.version !== 2) {
+    if (parsed.version !== 2) {
       saveSrsStore(migrated, track);
     }
     return migrated;
@@ -506,9 +516,9 @@ export function loadSrsStore(track: LearnTrack = 'countries'): SrsStore {
 }
 
 export function saveSrsStore(store: SrsStore, track: LearnTrack = 'countries'): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    localStorage.setItem(SRS_STORAGE_KEYS[track], JSON.stringify(store));
+    window.localStorage.setItem(SRS_STORAGE_KEYS[track], JSON.stringify(store));
   } catch {
     // Ignore storage quota / private-browsing errors
   }
@@ -516,9 +526,9 @@ export function saveSrsStore(store: SrsStore, track: LearnTrack = 'countries'): 
 
 export function clearSrsStore(track: LearnTrack = 'countries'): SrsStore {
   const empty = createEmptySrsStore();
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && window.localStorage) {
     try {
-      localStorage.removeItem(SRS_STORAGE_KEYS[track]);
+      window.localStorage.removeItem(SRS_STORAGE_KEYS[track]);
     } catch {
       // Ignore storage errors
     }
@@ -538,12 +548,19 @@ export function createEmptyStudyActivity(): StudyActivityStore {
 }
 
 export function loadStudyActivity(): StudyActivityStore {
-  if (typeof window === 'undefined') return createEmptyStudyActivity();
+  if (typeof window === 'undefined' || !window.localStorage) return createEmptyStudyActivity();
   try {
-    const raw = localStorage.getItem(STUDY_ACTIVITY_KEY);
+    const raw = window.localStorage.getItem(STUDY_ACTIVITY_KEY);
     if (!raw) return createEmptyStudyActivity();
     const parsed = JSON.parse(raw) as Partial<StudyActivityStore>;
-    if (!parsed || typeof parsed !== 'object' || !parsed.days || typeof parsed.days !== 'object') {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !parsed.days ||
+      typeof parsed.days !== 'object' ||
+      Array.isArray(parsed.days)
+    ) {
       return createEmptyStudyActivity();
     }
     return {
@@ -558,9 +575,9 @@ export function loadStudyActivity(): StudyActivityStore {
 }
 
 export function saveStudyActivity(store: StudyActivityStore): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    localStorage.setItem(STUDY_ACTIVITY_KEY, JSON.stringify(store));
+    window.localStorage.setItem(STUDY_ACTIVITY_KEY, JSON.stringify(store));
   } catch {
     // Ignore storage errors
   }
@@ -597,10 +614,11 @@ export function recordStudyReview(
   count = 1,
   now = Date.now(),
 ): StudyActivityStore {
+  if (!Number.isFinite(count) || count <= 0) return prev;
   const key = getStudyDayKey(now);
   const nextDays = {
     ...prev.days,
-    [key]: (prev.days[key] ?? 0) + Math.max(1, count),
+    [key]: (prev.days[key] ?? 0) + count,
   };
   const draft: StudyActivityStore = {
     version: 1,
@@ -1021,7 +1039,7 @@ export function applyFsrsReview(
     ...prevStore,
     cards: nextCards,
     dailyNewCounts: nextDailyNewCounts,
-    totalReviews: prevStore.totalReviews + 1,
+    totalReviews: (Number(prevStore.totalReviews) || 0) + 1,
     updatedAt: now,
   };
 
