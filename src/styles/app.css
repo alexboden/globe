@@ -334,47 +334,236 @@ body,
   flex-shrink: 0;
 }
 
+.region-switcher {
+  position: relative;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 .region-select-wrap {
+  appearance: none;
   position: relative;
   display: inline-flex;
   align-items: center;
   border-radius: var(--radius-pill);
-  padding: 0 12px;
+  padding: 0 11px 0 12px;
   height: 38px;
-  gap: 6px;
-  color: var(--text-secondary);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.region-select-wrap:focus-within {
-  border-color: rgba(245, 166, 35, 0.6);
-}
-
-.region-select-wrap:has(:focus-visible) {
-  outline: 2px solid var(--accent-gold);
-  outline-offset: 2px;
-}
-
-.region-select {
-  appearance: none;
-  background: transparent;
-  border: none;
+  gap: 7px;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 500;
-  padding-right: 16px;
   cursor: pointer;
-  outline: none;
+  white-space: nowrap;
+  max-width: 240px;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 
-.region-select:focus-visible {
-  outline: none;
+.region-switcher-trigger:hover,
+.region-switcher-trigger.open {
+  border-color: var(--border-strong);
+  background: rgba(20, 38, 62, 0.9);
 }
 
-.region-select option {
-  background: #0b192c;
+.region-switcher-trigger.open {
+  border-color: rgba(245, 166, 35, 0.5);
+}
+
+.region-trigger-icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.region-trigger-icon.custom {
+  color: var(--accent-gold);
+}
+
+.region-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.region-trigger-count {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.region-select-wrap.custom-active .region-trigger-count {
+  background: rgba(245, 166, 35, 0.18);
+  color: #fde3b4;
+}
+
+.region-switcher-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 268px;
+  padding: 6px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-glass-strong);
+  display: flex;
+  flex-direction: column;
+  z-index: 35;
+  transform-origin: top right;
+  animation: regionMenuIn 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes regionMenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.region-menu-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(60dvh, 400px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.region-menu-section-label {
+  padding: 6px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.region-menu-divider {
+  height: 1px;
+  margin: 5px 8px 3px;
+  background: var(--border-subtle);
+}
+
+.region-menu-item {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.region-menu-item:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.region-menu-item.active {
+  background: rgba(245, 166, 35, 0.14);
+  border-color: rgba(245, 166, 35, 0.36);
+  color: #fde3b4;
+  font-weight: 600;
+}
+
+.region-menu-leading {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+}
+
+.region-menu-leading.subtle {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+}
+
+.region-menu-leading.custom {
+  background: rgba(245, 166, 35, 0.12);
+  color: var(--accent-gold);
+}
+
+.region-menu-item.active .region-menu-leading {
+  background: rgba(245, 166, 35, 0.22);
+  color: var(--accent-gold);
+}
+
+.region-menu-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.region-menu-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.region-menu-item.active .region-menu-count {
+  color: #fde3b4;
+}
+
+.region-menu-check-slot {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.region-menu-footer {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.region-menu-manage-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.region-menu-manage-btn:hover {
+  background: rgba(245, 166, 35, 0.14);
+  border-color: rgba(245, 166, 35, 0.34);
+  color: #fde3b4;
 }
 
 .icon-btn {
@@ -1984,9 +2173,8 @@ body,
     width: min(600px, calc(100vw - 24px));
   }
 
-  .region-select {
-    max-width: 136px;
-    text-overflow: ellipsis;
+  .region-select-wrap {
+    max-width: 176px;
   }
 }
 
@@ -2025,17 +2213,23 @@ body,
 
   .region-select-wrap {
     height: 34px;
-    padding: 0 8px;
-    gap: 4px;
+    padding: 0 8px 0 9px;
+    gap: 5px;
+    font-size: 12.5px;
+    max-width: 128px;
     min-width: 0;
     flex-shrink: 1;
   }
 
-  .region-select {
-    font-size: 12.5px;
-    max-width: 72px;
-    min-width: 0;
-    padding-right: 4px;
+  .region-trigger-count {
+    display: none;
+  }
+
+  .region-switcher-menu {
+    position: fixed;
+    top: calc(max(8px, env(safe-area-inset-top)) + 42px);
+    right: 10px;
+    width: min(272px, calc(100vw - 20px));
   }
 
   .lists-trigger-btn {

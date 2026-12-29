@@ -290,7 +290,7 @@ export function BlitzHud({
                       className="btn"
                       onClick={() =>
                         onSaveAsList(
-                          `Missed in Name All (${pool.length - foundIds.size})`,
+                          'Missed in Name All',
                           pool.filter((c) => !foundIds.has(c.id)).map((c) => c.id),
                         )
                       }
