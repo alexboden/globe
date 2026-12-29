@@ -1,4 +1,4 @@
-import { useCallback, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { COUNTRY_BY_ID, type CountryMeta } from '../data/countries';
 import {
   areCountriesAdjacent,
@@ -47,9 +47,25 @@ export function useBordersSession({
   const [neighborsMistakes, setNeighborsMistakes] = useState(0);
 
   const [roundsSolved, setRoundsSolved] = useState(0);
+  const activePoolIdsRef = useRef<Set<string> | undefined>(undefined);
+  const cameraTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (cameraTimerRef.current !== null) {
+        window.clearTimeout(cameraTimerRef.current);
+        cameraTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const startBordersRound = useCallback(
     (subMode: BordersSubMode, pool: CountryMeta[]) => {
+      activePoolIdsRef.current = new Set(pool.map((c) => c.id));
+      if (cameraTimerRef.current !== null) {
+        window.clearTimeout(cameraTimerRef.current);
+        cameraTimerRef.current = null;
+      }
       if (subMode === 'chain') {
         const challenge = generateBorderChainChallenge(pool, 3, 6);
         setChainChallenge(challenge);
@@ -59,7 +75,10 @@ export function useBordersSession({
         setChainMistakes(0);
         if (challenge) {
           const cam = computeCameraForCountries([challenge.start, challenge.end], dataset);
-          setTimeout(() => globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 780), 50);
+          cameraTimerRef.current = window.setTimeout(() => {
+            cameraTimerRef.current = null;
+            globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 780);
+          }, 50);
         }
       } else {
         const candidates = getCountriesWithLandNeighbors(pool, 2);
@@ -74,7 +93,10 @@ export function useBordersSession({
         setNeighborsRevealed(false);
         setNeighborsMistakes(0);
         if (picked) {
-          setTimeout(() => globeRef.current?.flyToCountry(picked.id, 780, 1.15), 50);
+          cameraTimerRef.current = window.setTimeout(() => {
+            cameraTimerRef.current = null;
+            globeRef.current?.flyToCountry(picked.id, 780, 1.15);
+          }, 50);
         }
       }
     },
@@ -207,7 +229,9 @@ export function useBordersSession({
     if (!chainChallenge || chainComplete || chainRevealed) return;
     const frontierId = chainPath[chainPath.length - 1];
     if (!frontierId) return;
-    const shortestFromHere = findShortestBorderPath(frontierId, chainChallenge.end.id);
+    const shortestFromHere =
+      findShortestBorderPath(frontierId, chainChallenge.end.id, activePoolIdsRef.current) ??
+      findShortestBorderPath(frontierId, chainChallenge.end.id);
     const nextStepId = shortestFromHere?.[1];
     if (!nextStepId) return;
     const nextMeta = COUNTRY_BY_ID[nextStepId];
@@ -305,27 +329,52 @@ export function useBordersSession({
     ],
   );
 
-  return {
-    chainChallenge,
-    chainPath,
-    chainComplete,
-    chainRevealed,
-    chainMistakes,
-    neighborsTarget,
-    neighborsExpectedIds,
-    neighborsFoundIds,
-    neighborsComplete,
-    neighborsRevealed,
-    neighborsMistakes,
-    roundsSolved,
-    startBordersRound,
-    handleBordersClick,
-    handleChainUndo,
-    handleChainHint,
-    handleChainReveal,
-    handleNeighborsHint,
-    handleNeighborsReveal,
-    recenterBorders,
-    applyBordersGlobeStates,
-  };
+  return useMemo(
+    () => ({
+      chainChallenge,
+      chainPath,
+      chainComplete,
+      chainRevealed,
+      chainMistakes,
+      neighborsTarget,
+      neighborsExpectedIds,
+      neighborsFoundIds,
+      neighborsComplete,
+      neighborsRevealed,
+      neighborsMistakes,
+      roundsSolved,
+      startBordersRound,
+      handleBordersClick,
+      handleChainUndo,
+      handleChainHint,
+      handleChainReveal,
+      handleNeighborsHint,
+      handleNeighborsReveal,
+      recenterBorders,
+      applyBordersGlobeStates,
+    }),
+    [
+      chainChallenge,
+      chainPath,
+      chainComplete,
+      chainRevealed,
+      chainMistakes,
+      neighborsTarget,
+      neighborsExpectedIds,
+      neighborsFoundIds,
+      neighborsComplete,
+      neighborsRevealed,
+      neighborsMistakes,
+      roundsSolved,
+      startBordersRound,
+      handleBordersClick,
+      handleChainUndo,
+      handleChainHint,
+      handleChainReveal,
+      handleNeighborsHint,
+      handleNeighborsReveal,
+      recenterBorders,
+      applyBordersGlobeStates,
+    ],
+  );
 }

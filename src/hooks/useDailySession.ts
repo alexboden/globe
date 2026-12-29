@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   COUNTRY_BY_ID,
   isCapitalMatch,
@@ -13,6 +13,7 @@ import {
   loadDailyStore,
   recordDailyCompletion,
   type DailyCompletionRecord,
+  type DailyQuestion,
   type DailyResultEntry,
   type DailyStore,
 } from '../game/daily';
@@ -28,6 +29,12 @@ import {
 import { sfx } from '../utils/sound';
 
 const MAX_DAILY_ATTEMPTS = 3;
+
+function dateKeyToMiddayMs(key: string): number {
+  const [y, m, d] = key.split('-').map(Number);
+  if (!y || !m || !d) return Date.now();
+  return new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
+}
 
 interface UseDailySessionArgs {
   dataset: WorldGeoDataset;
@@ -48,9 +55,12 @@ export function useDailySession({
   showCountryFact,
 }: UseDailySessionArgs) {
   const [dailyStore, setDailyStore] = useState<DailyStore>(() => loadDailyStore());
-  const dateKey = getTodayDateKey();
-  const questions = useMemo(() => generateDailyChallenge(dateKey), [dateKey]);
-  const dailyStreak = useMemo(() => getDailyStreak(dailyStore), [dailyStore]);
+  const [sessionDateKey, setSessionDateKey] = useState<string>(() => getTodayDateKey());
+  const questions = useMemo(() => generateDailyChallenge(sessionDateKey), [sessionDateKey]);
+  const dailyStreak = useMemo(
+    () => getDailyStreak(dailyStore, dateKeyToMiddayMs(sessionDateKey)),
+    [dailyStore, sessionDateKey],
+  );
 
   const [isPracticeReplay, setIsPracticeReplay] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -66,8 +76,16 @@ export function useDailySession({
 
   const startTimeRef = useRef<number>(Date.now());
   const timerRef = useRef<number | null>(null);
+  const frameTimerRef = useRef<number | null>(null);
+  const entriesRef = useRef<DailyResultEntry[]>(entries);
+  const scoreRef = useRef<number>(score);
+  const currentIndexRef = useRef<number>(currentIndex);
 
-  const savedToday = dailyStore.completions[dateKey] ?? null;
+  entriesRef.current = entries;
+  scoreRef.current = score;
+  currentIndexRef.current = currentIndex;
+
+  const savedToday = dailyStore.completions[sessionDateKey] ?? null;
   const completedRecord = isPracticeReplay ? replayCompletedRecord : savedToday;
   const currentQuestion = questions[currentIndex] ?? null;
 
@@ -76,17 +94,33 @@ export function useDailySession({
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    if (frameTimerRef.current !== null) {
+      window.clearTimeout(frameTimerRef.current);
+      frameTimerRef.current = null;
+    }
   }, []);
 
+  useEffect(() => () => clearTimer(), [clearTimer]);
+
   const frameQuestion = useCallback(
-    (idx: number) => {
-      const q = questions[idx];
+    (idx: number, sourceQuestions: DailyQuestion[] = questions) => {
+      const q = sourceQuestions[idx];
       if (!q) return;
+      if (frameTimerRef.current !== null) {
+        window.clearTimeout(frameTimerRef.current);
+        frameTimerRef.current = null;
+      }
       if (q.kind === 'identify' || q.kind === 'capitals') {
-        setTimeout(() => globeRef.current?.flyToCountry(q.country.id, 780), 60);
+        frameTimerRef.current = window.setTimeout(() => {
+          frameTimerRef.current = null;
+          globeRef.current?.flyToCountry(q.country.id, 780);
+        }, 60);
       } else {
         const w = REGION_CAMERA_PRESETS.World;
-        setTimeout(() => globeRef.current?.flyTo(w.lon, w.lat, w.distance, 740), 60);
+        frameTimerRef.current = window.setTimeout(() => {
+          frameTimerRef.current = null;
+          globeRef.current?.flyTo(w.lon, w.lat, w.distance, 740);
+        }, 60);
       }
     },
     [questions, globeRef],
@@ -95,71 +129,76 @@ export function useDailySession({
   const startDailySession = useCallback(
     (replay = false) => {
       clearTimer();
+      const lockedDateKey = getTodayDateKey();
+      const nextQuestions =
+        lockedDateKey === sessionDateKey ? questions : generateDailyChallenge(lockedDateKey);
+      setSessionDateKey(lockedDateKey);
       setIsPracticeReplay(replay);
       setReplayCompletedRecord(null);
       setCurrentIndex(0);
+      currentIndexRef.current = 0;
       setEntries([]);
+      entriesRef.current = [];
       setScore(0);
+      scoreRef.current = 0;
       setStreak(0);
       setAttemptsUsed(0);
       setHintLevel(0);
       setAwaitingNext(false);
       setWasCorrect(null);
       startTimeRef.current = Date.now();
-      if (replay || !dailyStore.completions[dateKey]) {
-        frameQuestion(0);
+      if (replay || !dailyStore.completions[lockedDateKey]) {
+        frameQuestion(0, nextQuestions);
       } else {
         const w = REGION_CAMERA_PRESETS.World;
         globeRef.current?.flyTo(w.lon, w.lat, w.distance, 740);
       }
     },
-    [clearTimer, dailyStore.completions, dateKey, frameQuestion, globeRef],
+    [clearTimer, dailyStore.completions, sessionDateKey, questions, frameQuestion, globeRef],
+  );
+
+  const commitAdvance = useCallback(
+    (snapshotEntries: DailyResultEntry[], snapshotScore: number, indexSnapshot: number) => {
+      clearTimer();
+      const nextIdx = indexSnapshot + 1;
+      if (nextIdx >= questions.length) {
+        const elapsedSeconds = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
+        const correctCount = snapshotEntries.filter((e) => e.correct).length;
+        const rec: DailyCompletionRecord = {
+          dateKey: sessionDateKey,
+          score: snapshotScore,
+          correctCount,
+          totalCount: questions.length,
+          elapsedSeconds,
+          entries: snapshotEntries,
+          completedAt: Date.now(),
+        };
+        if (isPracticeReplay) {
+          setReplayCompletedRecord(rec);
+        } else {
+          setDailyStore((prev) => recordDailyCompletion(prev, rec));
+        }
+        setAwaitingNext(false);
+        sfx.playComplete();
+        const w = REGION_CAMERA_PRESETS.World;
+        globeRef.current?.flyTo(w.lon, w.lat, w.distance, 800);
+        return;
+      }
+
+      setCurrentIndex(nextIdx);
+      currentIndexRef.current = nextIdx;
+      setAttemptsUsed(0);
+      setHintLevel(0);
+      setAwaitingNext(false);
+      setWasCorrect(null);
+      frameQuestion(nextIdx);
+    },
+    [clearTimer, questions.length, sessionDateKey, isPracticeReplay, globeRef, frameQuestion],
   );
 
   const advanceDaily = useCallback(() => {
-    clearTimer();
-    const nextIdx = currentIndex + 1;
-    if (nextIdx >= questions.length) {
-      const elapsedSeconds = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
-      const correctCount = entries.filter((e) => e.correct).length;
-      const rec: DailyCompletionRecord = {
-        dateKey,
-        score,
-        correctCount,
-        totalCount: questions.length,
-        elapsedSeconds,
-        entries,
-        completedAt: Date.now(),
-      };
-      if (isPracticeReplay) {
-        setReplayCompletedRecord(rec);
-      } else {
-        setDailyStore((prev) => recordDailyCompletion(prev, rec));
-      }
-      setAwaitingNext(false);
-      sfx.playComplete();
-      const w = REGION_CAMERA_PRESETS.World;
-      globeRef.current?.flyTo(w.lon, w.lat, w.distance, 800);
-      return;
-    }
-
-    setCurrentIndex(nextIdx);
-    setAttemptsUsed(0);
-    setHintLevel(0);
-    setAwaitingNext(false);
-    setWasCorrect(null);
-    frameQuestion(nextIdx);
-  }, [
-    clearTimer,
-    currentIndex,
-    questions.length,
-    entries,
-    dateKey,
-    score,
-    isPracticeReplay,
-    globeRef,
-    frameQuestion,
-  ]);
+    commitAdvance(entriesRef.current, scoreRef.current, currentIndexRef.current);
+  }, [commitAdvance]);
 
   const resolveDailyQuestion = useCallback(
     (correct: boolean, attempts: number, usedHint: boolean, autoAdvance: boolean) => {
@@ -171,7 +210,9 @@ export function useDailySession({
         attempts,
         usedHint,
       };
-      setEntries((prev) => [...prev, entry]);
+      const nextEntries = [...entriesRef.current, entry];
+      entriesRef.current = nextEntries;
+      setEntries(nextEntries);
       setAwaitingNext(true);
       setWasCorrect(correct);
       showCountryFact(currentQuestion.country);
@@ -182,7 +223,9 @@ export function useDailySession({
         const base =
           attempts === 1 && !usedHint ? 100 : attempts === 1 ? 75 : attempts === 2 ? 60 : 40;
         const bonus = Math.min(50, (nextStreak - 1) * 10);
-        setScore((s) => s + base + bonus);
+        const nextScore = scoreRef.current + base + bonus;
+        scoreRef.current = nextScore;
+        setScore(nextScore);
         sfx.playCorrect(nextStreak);
 
         if (currentQuestion.kind === 'flags') {
@@ -190,8 +233,12 @@ export function useDailySession({
         }
 
         if (autoAdvance) {
+          const resolvedIndex = currentIndexRef.current;
           clearTimer();
-          timerRef.current = window.setTimeout(() => advanceDaily(), 1050);
+          timerRef.current = window.setTimeout(() => {
+            timerRef.current = null;
+            commitAdvance(nextEntries, nextScore, resolvedIndex);
+          }, 1050);
         }
       } else {
         setStreak(0);
@@ -199,7 +246,7 @@ export function useDailySession({
         globeRef.current?.flyToCountry(currentQuestion.country.id, 800);
       }
     },
-    [currentQuestion, streak, clearTimer, advanceDaily, globeRef, showCountryFact],
+    [currentQuestion, streak, clearTimer, commitAdvance, globeRef, showCountryFact],
   );
 
   const handleDailyClick = useCallback(
@@ -269,9 +316,10 @@ export function useDailySession({
           ? isCapitalMatch(rawInput, target)
           : isCountryMatch(rawInput, target);
 
+      const nextAttempts = attemptsUsed + 1;
+      setAttemptsUsed(nextAttempts);
+
       if (ok) {
-        const nextAttempts = attemptsUsed + 1;
-        setAttemptsUsed(nextAttempts);
         showToast(
           'correct',
           currentQuestion.kind === 'capitals'
@@ -284,9 +332,27 @@ export function useDailySession({
         return true;
       }
 
-      setAttemptsUsed((a) => a + 1);
-      sfx.playWrong();
-      showToast('wrong', 'Not quite — try again or use a hint', undefined, 1600);
+      if (nextAttempts >= MAX_DAILY_ATTEMPTS) {
+        const revealTitle =
+          currentQuestion.kind === 'capitals'
+            ? target.capital
+            : `${iso2ToFlag(target.iso2)} ${target.name}`;
+        const revealSub =
+          currentQuestion.kind === 'capitals'
+            ? `Capital of ${target.name}`
+            : `Capital: ${target.capital}`;
+        showToast('wrong', `Out of tries — ${revealTitle}`, revealSub, 3000);
+        resolveDailyQuestion(false, nextAttempts, hintLevel > 0, false);
+      } else {
+        sfx.playWrong();
+        const remaining = MAX_DAILY_ATTEMPTS - nextAttempts;
+        showToast(
+          'wrong',
+          'Not quite — try again or use a hint',
+          `${remaining} ${remaining === 1 ? 'try' : 'tries'} left`,
+          1600,
+        );
+      }
       return false;
     },
     [completedRecord, awaitingNext, currentQuestion, attemptsUsed, hintLevel, showToast, resolveDailyQuestion],
@@ -315,7 +381,7 @@ export function useDailySession({
       for (const e of activeEntries) {
         if (!e.correct) map.set(e.countryId, 'missed');
         else if (e.attempts <= 1 && !e.usedHint) map.set(e.countryId, 'correct');
-        else if (e.attempts === 2 || e.usedHint) map.set(e.countryId, 'correct2');
+        else if (e.attempts <= 2) map.set(e.countryId, 'correct2');
         else map.set(e.countryId, 'correct3');
       }
       if (!completedRecord && currentQuestion && !awaitingNext) {
@@ -327,30 +393,56 @@ export function useDailySession({
     [completedRecord, entries, currentQuestion, awaitingNext],
   );
 
-  return {
-    dailyStore,
-    setDailyStore,
-    dateKey,
-    dailyStreak,
-    dailyCompletedToday: Boolean(savedToday),
-    questions,
-    currentIndex,
-    currentQuestion,
-    entries,
-    score,
-    attemptsUsed,
-    maxAttempts: MAX_DAILY_ATTEMPTS,
-    hintLevel,
-    awaitingNext,
-    wasCorrect,
-    completedRecord,
-    startDailySession,
-    advanceDaily,
-    handleDailyClick,
-    handleDailyTextSubmit,
-    handleDailyHint,
-    handleDailyReveal,
-    applyDailyGlobeStates,
-    clearDailyTimer: clearTimer,
-  };
+  return useMemo(
+    () => ({
+      dailyStore,
+      setDailyStore,
+      dateKey: sessionDateKey,
+      dailyStreak,
+      dailyCompletedToday: Boolean(savedToday),
+      questions,
+      currentIndex,
+      currentQuestion,
+      entries,
+      score,
+      attemptsUsed,
+      maxAttempts: MAX_DAILY_ATTEMPTS,
+      hintLevel,
+      awaitingNext,
+      wasCorrect,
+      completedRecord,
+      startDailySession,
+      advanceDaily,
+      handleDailyClick,
+      handleDailyTextSubmit,
+      handleDailyHint,
+      handleDailyReveal,
+      applyDailyGlobeStates,
+      clearDailyTimer: clearTimer,
+    }),
+    [
+      dailyStore,
+      sessionDateKey,
+      dailyStreak,
+      savedToday,
+      questions,
+      currentIndex,
+      currentQuestion,
+      entries,
+      score,
+      attemptsUsed,
+      hintLevel,
+      awaitingNext,
+      wasCorrect,
+      completedRecord,
+      startDailySession,
+      advanceDaily,
+      handleDailyClick,
+      handleDailyTextSubmit,
+      handleDailyHint,
+      handleDailyReveal,
+      applyDailyGlobeStates,
+      clearTimer,
+    ],
+  );
 }

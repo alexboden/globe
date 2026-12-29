@@ -18,7 +18,7 @@ export interface CustomList {
 const STORAGE_KEY = 'meridian_custom_lists_v1';
 
 export function loadCustomLists(): CustomList[] {
-  if (typeof window === 'undefined') return [];
+  if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
@@ -27,13 +27,19 @@ export function loadCustomLists(): CustomList[] {
     return parsed
       .filter(
         (item): item is CustomList =>
-          item &&
-          typeof item.id === 'string' &&
-          typeof item.name === 'string' &&
-          Array.isArray(item.countryIds),
+          Boolean(
+            item &&
+              typeof item === 'object' &&
+              !Array.isArray(item) &&
+              typeof item.id === 'string' &&
+              typeof item.name === 'string' &&
+              item.name.trim().length > 0 &&
+              Array.isArray(item.countryIds),
+          ),
       )
       .map((item) => ({
         ...item,
+        name: item.name.trim(),
         countryIds: [...new Set(item.countryIds.filter((id) => Boolean(COUNTRY_BY_ID[id])))],
       }))
       .filter((item) => item.countryIds.length > 0);
@@ -43,7 +49,7 @@ export function loadCustomLists(): CustomList[] {
 }
 
 export function saveCustomLists(lists: CustomList[]): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(lists));
   } catch {

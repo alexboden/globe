@@ -131,21 +131,27 @@ export function getBlitzRecordKey(selection: PoolSelection, duration: BlitzDurat
   return `blitz|${selection}|${duration}`;
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
 export function loadPersonalRecords(): PersonalRecordsStore {
+  if (typeof window === 'undefined' || !window.localStorage) return createEmptyRecordsStore();
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return createEmptyRecordsStore();
     const parsed = JSON.parse(raw) as Partial<PersonalRecordsStore>;
-    if (!parsed || typeof parsed !== 'object') return createEmptyRecordsStore();
+    if (!isPlainObject(parsed)) return createEmptyRecordsStore();
+    const lifetime = isPlainObject(parsed.lifetime) ? parsed.lifetime : undefined;
     return {
       version: 1,
-      quiz: parsed.quiz && typeof parsed.quiz === 'object' ? parsed.quiz : {},
-      blitz: parsed.blitz && typeof parsed.blitz === 'object' ? parsed.blitz : {},
+      quiz: isPlainObject(parsed.quiz) ? (parsed.quiz as Record<string, QuizRecord>) : {},
+      blitz: isPlainObject(parsed.blitz) ? (parsed.blitz as Record<string, BlitzRecord>) : {},
       lifetime: {
-        totalRoundsCompleted: Number(parsed.lifetime?.totalRoundsCompleted) || 0,
-        totalCountriesSolved: Number(parsed.lifetime?.totalCountriesSolved) || 0,
-        bestAllTimeStreak: Number(parsed.lifetime?.bestAllTimeStreak) || 0,
-        perfectRounds: Number(parsed.lifetime?.perfectRounds) || 0,
+        totalRoundsCompleted: Number(lifetime?.totalRoundsCompleted) || 0,
+        totalCountriesSolved: Number(lifetime?.totalCountriesSolved) || 0,
+        bestAllTimeStreak: Number(lifetime?.bestAllTimeStreak) || 0,
+        perfectRounds: Number(lifetime?.perfectRounds) || 0,
       },
     };
   } catch {
@@ -154,8 +160,9 @@ export function loadPersonalRecords(): PersonalRecordsStore {
 }
 
 export function savePersonalRecords(store: PersonalRecordsStore): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
   } catch {
     // Ignore storage quota or private-browsing failures
   }
@@ -163,10 +170,12 @@ export function savePersonalRecords(store: PersonalRecordsStore): void {
 
 export function clearPersonalRecords(): PersonalRecordsStore {
   const empty = createEmptyRecordsStore();
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // Ignore storage errors
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   }
   return empty;
 }
@@ -208,15 +217,19 @@ export function recordQuizCompletion(
     }
   }
 
+  const nextTotal = Math.max(0, run.totalCount);
+  const clampedCorrect = Math.min(nextTotal, Math.max(0, run.correctCount));
+  const clampedFirstTry = Math.min(nextTotal, Math.max(0, run.firstTryCount));
+
   const nextRecord: QuizRecord = existing
     ? {
         ...existing,
         selectionLabel: run.selectionLabel,
         bestScore: Math.max(existing.bestScore, run.score),
-        bestAccuracy: Math.max(existing.bestAccuracy, accuracy),
-        bestCorrect: Math.max(existing.bestCorrect, run.correctCount),
-        totalCount: run.totalCount,
-        bestFirstTryCount: Math.max(existing.bestFirstTryCount, run.firstTryCount),
+        bestAccuracy: Math.min(100, Math.max(existing.bestAccuracy, accuracy)),
+        bestCorrect: Math.min(nextTotal, Math.max(existing.bestCorrect, clampedCorrect)),
+        totalCount: nextTotal,
+        bestFirstTryCount: Math.min(nextTotal, Math.max(existing.bestFirstTryCount, clampedFirstTry)),
         bestStreak: Math.max(existing.bestStreak, run.bestStreak),
         fastestPerfectSeconds: isPerfect
           ? existing.fastestPerfectSeconds !== undefined
@@ -235,10 +248,10 @@ export function recordQuizCompletion(
         selectionLabel: run.selectionLabel,
         roundLength: run.roundLength,
         bestScore: run.score,
-        bestAccuracy: accuracy,
-        bestCorrect: run.correctCount,
-        totalCount: run.totalCount,
-        bestFirstTryCount: run.firstTryCount,
+        bestAccuracy: Math.min(100, accuracy),
+        bestCorrect: clampedCorrect,
+        totalCount: nextTotal,
+        bestFirstTryCount: clampedFirstTry,
         bestStreak: run.bestStreak,
         fastestPerfectSeconds: isPerfect ? run.elapsedSeconds : undefined,
         gamesPlayed: 1,
@@ -295,13 +308,16 @@ export function recordBlitzCompletion(
     }
   }
 
+  const nextTotal = Math.max(0, run.totalCount);
+  const clampedFound = Math.min(nextTotal, Math.max(0, run.foundCount));
+
   const nextRecord: BlitzRecord = existing
     ? {
         ...existing,
         selectionLabel: run.selectionLabel,
-        bestFound: Math.max(existing.bestFound, run.foundCount),
-        totalCount: run.totalCount,
-        bestPct: Math.max(existing.bestPct, pct),
+        bestFound: Math.min(nextTotal, Math.max(existing.bestFound, clampedFound)),
+        totalCount: nextTotal,
+        bestPct: Math.min(100, Math.max(existing.bestPct, pct)),
         fastestFullSeconds: isFull
           ? existing.fastestFullSeconds !== undefined
             ? Math.min(existing.fastestFullSeconds, run.elapsedSeconds)
@@ -315,9 +331,9 @@ export function recordBlitzCompletion(
         selection: run.selection,
         selectionLabel: run.selectionLabel,
         duration: run.duration,
-        bestFound: run.foundCount,
-        totalCount: run.totalCount,
-        bestPct: pct,
+        bestFound: clampedFound,
+        totalCount: nextTotal,
+        bestPct: Math.min(100, pct),
         fastestFullSeconds: isFull ? run.elapsedSeconds : undefined,
         gamesPlayed: 1,
         updatedAt: now,

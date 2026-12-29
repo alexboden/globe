@@ -1815,7 +1815,8 @@ export function normalizeGeoText(input: string): string {
     .replace(/&/g, ' and ')
     .replace(/\bst\b/g, 'saint')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    .replace(/^the\s+/, '');
 }
 
 /** Damerau-Levenshtein distance for gentle typo forgiveness on long names */
@@ -1843,10 +1844,7 @@ function getCountryAcceptedStrings(c: CountryMeta): string[] {
   const out = new Set<string>();
   for (const s of raw) {
     const n = normalizeGeoText(s);
-    if (n) {
-      out.add(n);
-      if (n.startsWith('the ')) out.add(n.slice(4));
-    }
+    if (n) out.add(n);
   }
   return [...out];
 }
@@ -1872,6 +1870,8 @@ function getCapitalAcceptedStrings(c: CountryMeta): string[] {
 /** Precomputed accepted normalized strings per country ID (zero per-keystroke allocations) */
 const ACCEPTED_STRINGS_BY_ID = new Map<string, string[]>();
 const EXACT_COUNTRY_LOOKUP = new Map<string, CountryMeta[]>();
+const CAPITAL_STRINGS_BY_ID = new Map<string, string[]>();
+const EXACT_CAPITAL_LOOKUP = new Map<string, CountryMeta[]>();
 for (const c of COUNTRIES) {
   const accepted = getCountryAcceptedStrings(c);
   ACCEPTED_STRINGS_BY_ID.set(c.id, accepted);
@@ -1880,6 +1880,62 @@ for (const c of COUNTRIES) {
     if (!list.includes(c)) list.push(c);
     EXACT_COUNTRY_LOOKUP.set(key, list);
   }
+
+  const capAccepted = getCapitalAcceptedStrings(c);
+  CAPITAL_STRINGS_BY_ID.set(c.id, capAccepted);
+  for (const key of capAccepted) {
+    const list = EXACT_CAPITAL_LOOKUP.get(key) ?? [];
+    if (!list.includes(c)) list.push(c);
+    EXACT_CAPITAL_LOOKUP.set(key, list);
+  }
+}
+
+function maxFuzzyDistance(cand: string): number {
+  return cand.length >= 11 ? 2 : cand.length >= 6 ? 1 : 0;
+}
+
+function bestFuzzyDistanceForCandidates(norm: string, candidates: string[]): number {
+  let bestDist = Infinity;
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    const maxDist = maxFuzzyDistance(cand);
+    if (maxDist === 0) continue;
+    const d = editDistance(norm, cand);
+    if (d <= maxDist && d < bestDist) {
+      bestDist = d;
+    }
+  }
+  return bestDist;
+}
+
+function hasCloserOtherCandidate(
+  norm: string,
+  targetId: string,
+  targetDist: number,
+  exactLookup: Map<string, CountryMeta[]>,
+  stringsById: Map<string, string[]>,
+): boolean {
+  // O(1) exact-match check against any different sovereign country
+  const exactHits = exactLookup.get(norm);
+  if (exactHits) {
+    for (let i = 0; i < exactHits.length; i++) {
+      if (exactHits[i].id !== targetId) return true;
+    }
+  }
+  // Strictly closer fuzzy match is only possible when targetDist > 1
+  if (targetDist <= 1) return false;
+  for (let i = 0; i < COUNTRIES.length; i++) {
+    const other = COUNTRIES[i];
+    if (other.id === targetId) continue;
+    const otherCands = stringsById.get(other.id);
+    if (!otherCands) continue;
+    for (let j = 0; j < otherCands.length; j++) {
+      if (editDistance(norm, otherCands[j]) < targetDist) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** Exact match only — ideal for instant keystroke recognition in "Name All Countries" */
@@ -1936,26 +1992,47 @@ export function isCountryMatch(input: string, target: CountryMeta): boolean {
   const norm = normalizeGeoText(input);
   if (!norm) return false;
   const candidates = ACCEPTED_STRINGS_BY_ID.get(target.id) ?? getCountryAcceptedStrings(target);
-  for (const cand of candidates) {
-    if (norm === cand) return true;
-    // Allow 1 typo for >= 6 chars, 2 typos for >= 11 chars
-    const maxDist = cand.length >= 11 ? 2 : cand.length >= 6 ? 1 : 0;
-    if (maxDist > 0 && editDistance(norm, cand) <= maxDist) return true;
+  for (let i = 0; i < candidates.length; i++) {
+    if (norm === candidates[i]) return true;
   }
-  return false;
+  const targetDist = bestFuzzyDistanceForCandidates(norm, candidates);
+  if (targetDist === Infinity) return false;
+  if (
+    hasCloserOtherCandidate(
+      norm,
+      target.id,
+      targetDist,
+      EXACT_COUNTRY_LOOKUP,
+      ACCEPTED_STRINGS_BY_ID,
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** Forgiving match on submit for Capitals mode */
 export function isCapitalMatch(input: string, target: CountryMeta): boolean {
   const norm = normalizeGeoText(input);
   if (!norm) return false;
-  const candidates = getCapitalAcceptedStrings(target);
-  for (const cand of candidates) {
-    if (norm === cand) return true;
-    const maxDist = cand.length >= 11 ? 2 : cand.length >= 6 ? 1 : 0;
-    if (maxDist > 0 && editDistance(norm, cand) <= maxDist) return true;
+  const candidates = CAPITAL_STRINGS_BY_ID.get(target.id) ?? getCapitalAcceptedStrings(target);
+  for (let i = 0; i < candidates.length; i++) {
+    if (norm === candidates[i]) return true;
   }
-  return false;
+  const targetDist = bestFuzzyDistanceForCandidates(norm, candidates);
+  if (targetDist === Infinity) return false;
+  if (
+    hasCloserOtherCandidate(
+      norm,
+      target.id,
+      targetDist,
+      EXACT_CAPITAL_LOOKUP,
+      CAPITAL_STRINGS_BY_ID,
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** Find country match with gentle typo tolerance from a pool (used on Enter in Blitz mode) */
@@ -1964,20 +2041,44 @@ export function matchCountryFuzzy(input: string, pool: CountryMeta[]): CountryMe
   if (exact) return exact;
   const norm = normalizeGeoText(input);
   if (norm.length < 5) return null;
+  // Never fuzzy-match onto another country when input is already an exact name/alias of some country
+  if (EXACT_COUNTRY_LOOKUP.has(norm)) return null;
+
   let best: CountryMeta | null = null;
-  let bestDist = 99;
-  for (const c of pool) {
+  let bestDist = Infinity;
+  let ambiguous = false;
+  for (let i = 0; i < pool.length; i++) {
+    const c = pool[i];
     const candidates = ACCEPTED_STRINGS_BY_ID.get(c.id) ?? getCountryAcceptedStrings(c);
-    for (const cand of candidates) {
-      const maxDist = cand.length >= 11 ? 2 : cand.length >= 6 ? 1 : 0;
-      if (maxDist === 0) continue;
-      const d = editDistance(norm, cand);
-      if (d <= maxDist && d < bestDist) {
-        bestDist = d;
-        best = c;
-      }
+    const d = bestFuzzyDistanceForCandidates(norm, candidates);
+    if (d < bestDist) {
+      bestDist = d;
+      best = c;
+      ambiguous = false;
+    } else if (d === bestDist && d < Infinity && best && c.id !== best.id) {
+      ambiguous = true;
     }
   }
+  if (!best || ambiguous) return null;
+
+  // Reject if a different sovereign country is strictly closer
+  if (
+    hasCloserOtherCandidate(
+      norm,
+      best.id,
+      bestDist,
+      EXACT_COUNTRY_LOOKUP,
+      ACCEPTED_STRINGS_BY_ID,
+    )
+  ) {
+    return null;
+  }
+
+  // Avoid prematurely awarding e.g. Dominica when user typed "dominican" (prefix of Dominican Republic)
+  if (isPrefixOfAnotherUnfoundCountry(norm, best.id, pool)) {
+    return null;
+  }
+
   return best;
 }
 

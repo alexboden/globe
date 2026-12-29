@@ -71,76 +71,89 @@ export interface BackupImportResult {
   payload?: GlobeBackupPayload;
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
 function isValidSrsStore(val: unknown): val is SrsStore {
-  return Boolean(
-    val &&
-      typeof val === 'object' &&
-      'cards' in val &&
-      typeof (val as SrsStore).cards === 'object' &&
-      (val as SrsStore).cards !== null,
-  );
+  return isPlainObject(val) && isPlainObject(val.cards);
+}
+
+function normalizeSrsStore(val: SrsStore): SrsStore {
+  const totalReviews = Number(val.totalReviews);
+  const updatedAt = Number(val.updatedAt);
+  return {
+    version: 1,
+    cards: val.cards,
+    totalReviews: Number.isFinite(totalReviews) ? Math.max(0, totalReviews) : 0,
+    updatedAt: Number.isFinite(updatedAt) ? updatedAt : Date.now(),
+  };
 }
 
 export function parseAndValidateBackupJson(rawText: string): BackupImportResult {
   try {
     const parsed = JSON.parse(rawText) as Partial<GlobeBackupPayload>;
-    if (!parsed || typeof parsed !== 'object' || parsed.app !== 'globe-geo-study') {
+    if (!isPlainObject(parsed) || parsed.app !== 'globe-geo-study') {
       return { ok: false, error: 'Not a valid Globe backup file.' };
     }
 
-    const srsCountries = isValidSrsStore(parsed.srs?.countries)
-      ? parsed.srs!.countries
+    const rawSrs = isPlainObject(parsed.srs) ? parsed.srs : undefined;
+    const srsCountries = isValidSrsStore(rawSrs?.countries)
+      ? normalizeSrsStore(rawSrs.countries)
       : loadSrsStore('countries');
-    const srsCapitals = isValidSrsStore(parsed.srs?.capitals)
-      ? parsed.srs!.capitals
+    const srsCapitals = isValidSrsStore(rawSrs?.capitals)
+      ? normalizeSrsStore(rawSrs.capitals)
       : loadSrsStore('capitals');
-    const srsFlags = isValidSrsStore(parsed.srs?.flags)
-      ? parsed.srs!.flags
+    const srsFlags = isValidSrsStore(rawSrs?.flags)
+      ? normalizeSrsStore(rawSrs.flags)
       : loadSrsStore('flags');
 
     const rawLists = Array.isArray(parsed.customLists) ? parsed.customLists : [];
     const customLists: CustomList[] = rawLists
       .filter(
         (l): l is CustomList =>
-          Boolean(l && typeof l.id === 'string' && typeof l.name === 'string' && Array.isArray(l.countryIds)),
+          isPlainObject(l) &&
+          typeof l.id === 'string' &&
+          typeof l.name === 'string' &&
+          l.name.trim().length > 0 &&
+          Array.isArray(l.countryIds),
       )
       .map((l) => ({
         ...l,
+        name: l.name.trim(),
         countryIds: [...new Set(l.countryIds.filter((id) => Boolean(COUNTRY_BY_ID[id])))],
       }))
       .filter((l) => l.countryIds.length > 0);
 
     const studyActivity: StudyActivityStore =
-      parsed.studyActivity &&
-      typeof parsed.studyActivity === 'object' &&
-      parsed.studyActivity.days &&
-      typeof parsed.studyActivity.days === 'object'
+      isPlainObject(parsed.studyActivity) && isPlainObject(parsed.studyActivity.days)
         ? {
             version: 1,
-            days: parsed.studyActivity.days,
+            days: parsed.studyActivity.days as Record<string, number>,
             bestStreak: Number(parsed.studyActivity.bestStreak) || 0,
             updatedAt: Number(parsed.studyActivity.updatedAt) || Date.now(),
           }
         : loadStudyActivity();
 
-    const records: PersonalRecordsStore =
-      parsed.records && typeof parsed.records === 'object'
-        ? {
-            version: 1,
-            quiz: parsed.records.quiz ?? {},
-            blitz: parsed.records.blitz ?? {},
-            lifetime: {
-              totalRoundsCompleted: Number(parsed.records.lifetime?.totalRoundsCompleted) || 0,
-              totalCountriesSolved: Number(parsed.records.lifetime?.totalCountriesSolved) || 0,
-              bestAllTimeStreak: Number(parsed.records.lifetime?.bestAllTimeStreak) || 0,
-              perfectRounds: Number(parsed.records.lifetime?.perfectRounds) || 0,
-            },
-          }
-        : loadPersonalRecords();
+    const rawRecords = isPlainObject(parsed.records) ? parsed.records : undefined;
+    const rawLifetime = rawRecords && isPlainObject(rawRecords.lifetime) ? rawRecords.lifetime : undefined;
+    const records: PersonalRecordsStore = rawRecords
+      ? {
+          version: 1,
+          quiz: isPlainObject(rawRecords.quiz) ? (rawRecords.quiz as PersonalRecordsStore['quiz']) : {},
+          blitz: isPlainObject(rawRecords.blitz) ? (rawRecords.blitz as PersonalRecordsStore['blitz']) : {},
+          lifetime: {
+            totalRoundsCompleted: Number(rawLifetime?.totalRoundsCompleted) || 0,
+            totalCountriesSolved: Number(rawLifetime?.totalCountriesSolved) || 0,
+            bestAllTimeStreak: Number(rawLifetime?.bestAllTimeStreak) || 0,
+            perfectRounds: Number(rawLifetime?.perfectRounds) || 0,
+          },
+        }
+      : loadPersonalRecords();
 
     const daily: DailyStore =
-      parsed.daily && typeof parsed.daily === 'object' && parsed.daily.completions
-        ? { version: 1, completions: parsed.daily.completions }
+      isPlainObject(parsed.daily) && isPlainObject(parsed.daily.completions)
+        ? { version: 1, completions: parsed.daily.completions as DailyStore['completions'] }
         : loadDailyStore();
 
     const preferences = sanitizePreferences(parsed.preferences);
@@ -208,7 +221,14 @@ export function decodeSharedListParam(param: string): CustomList | null {
   try {
     const json = fromBase64Url(param.trim());
     const parsed = JSON.parse(json) as { n?: unknown; c?: unknown };
-    if (!parsed || typeof parsed.n !== 'string' || !Array.isArray(parsed.c)) return null;
+    if (
+      !isPlainObject(parsed) ||
+      typeof parsed.n !== 'string' ||
+      !parsed.n.trim() ||
+      !Array.isArray(parsed.c)
+    ) {
+      return null;
+    }
     const validIds = [...new Set(parsed.c.filter((id): id is string => typeof id === 'string' && Boolean(COUNTRY_BY_ID[id])))];
     if (validIds.length === 0) return null;
     return createCustomList(parsed.n, validIds);

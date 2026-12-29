@@ -156,12 +156,19 @@ export function createEmptySrsStore(): SrsStore {
 }
 
 export function loadSrsStore(track: LearnTrack = 'countries'): SrsStore {
-  if (typeof window === 'undefined') return createEmptySrsStore();
+  if (typeof window === 'undefined' || !window.localStorage) return createEmptySrsStore();
   try {
-    const raw = localStorage.getItem(SRS_STORAGE_KEYS[track]);
+    const raw = window.localStorage.getItem(SRS_STORAGE_KEYS[track]);
     if (!raw) return createEmptySrsStore();
     const parsed = JSON.parse(raw) as Partial<SrsStore>;
-    if (!parsed || typeof parsed !== 'object' || !parsed.cards || typeof parsed.cards !== 'object') {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !parsed.cards ||
+      typeof parsed.cards !== 'object' ||
+      Array.isArray(parsed.cards)
+    ) {
       return createEmptySrsStore();
     }
     return {
@@ -176,9 +183,9 @@ export function loadSrsStore(track: LearnTrack = 'countries'): SrsStore {
 }
 
 export function saveSrsStore(store: SrsStore, track: LearnTrack = 'countries'): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    localStorage.setItem(SRS_STORAGE_KEYS[track], JSON.stringify(store));
+    window.localStorage.setItem(SRS_STORAGE_KEYS[track], JSON.stringify(store));
   } catch {
     // Ignore storage quota / private-browsing errors
   }
@@ -186,9 +193,9 @@ export function saveSrsStore(store: SrsStore, track: LearnTrack = 'countries'): 
 
 export function clearSrsStore(track: LearnTrack = 'countries'): SrsStore {
   const empty = createEmptySrsStore();
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && window.localStorage) {
     try {
-      localStorage.removeItem(SRS_STORAGE_KEYS[track]);
+      window.localStorage.removeItem(SRS_STORAGE_KEYS[track]);
     } catch {
       // Ignore storage errors
     }
@@ -214,12 +221,19 @@ export function createEmptyStudyActivity(): StudyActivityStore {
 }
 
 export function loadStudyActivity(): StudyActivityStore {
-  if (typeof window === 'undefined') return createEmptyStudyActivity();
+  if (typeof window === 'undefined' || !window.localStorage) return createEmptyStudyActivity();
   try {
-    const raw = localStorage.getItem(STUDY_ACTIVITY_KEY);
+    const raw = window.localStorage.getItem(STUDY_ACTIVITY_KEY);
     if (!raw) return createEmptyStudyActivity();
     const parsed = JSON.parse(raw) as Partial<StudyActivityStore>;
-    if (!parsed || typeof parsed !== 'object' || !parsed.days || typeof parsed.days !== 'object') {
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !parsed.days ||
+      typeof parsed.days !== 'object' ||
+      Array.isArray(parsed.days)
+    ) {
       return createEmptyStudyActivity();
     }
     return {
@@ -234,9 +248,9 @@ export function loadStudyActivity(): StudyActivityStore {
 }
 
 export function saveStudyActivity(store: StudyActivityStore): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    localStorage.setItem(STUDY_ACTIVITY_KEY, JSON.stringify(store));
+    window.localStorage.setItem(STUDY_ACTIVITY_KEY, JSON.stringify(store));
   } catch {
     // Ignore storage errors
   }
@@ -274,10 +288,11 @@ export function recordStudyReview(
   count = 1,
   now = Date.now(),
 ): StudyActivityStore {
+  if (!Number.isFinite(count) || count <= 0) return prev;
   const key = formatLocalDateKey(now);
   const nextDays = {
     ...prev.days,
-    [key]: (prev.days[key] ?? 0) + Math.max(1, count),
+    [key]: (prev.days[key] ?? 0) + count,
   };
   const draft: StudyActivityStore = {
     version: 1,
@@ -407,16 +422,16 @@ export function applySrsReview(
     nextIntervalHours = nextIntervalForBox(nextBox, baseInterval, nextEase);
     nextStreak += 1;
   } else if (quality === 'good') {
-    // 2nd try or hint: gentle progression up to Familiar (box 2)
-    nextBox = baseBox === 0 ? 1 : Math.min(2, baseBox + 1);
+    // 2nd try or hint: preserve mastery for Box 2+ cards, advance Box 0->1 / Box 1->2
+    nextBox = baseBox >= 2 ? baseBox : baseBox + 1;
     nextEase = Math.max(1.3, Number((baseEase - 0.08).toFixed(2)));
-    nextIntervalHours = nextBox === 1 ? 2 : 12;
+    nextIntervalHours = nextBox === 1 ? 2 : Math.max(12, Math.round(baseInterval * 0.6));
     nextStreak = 0;
   } else if (quality === 'hard') {
-    // 3rd+ try: keep in learning bucket for near-term review
-    nextBox = 1;
+    // 3rd+ try: step down gradually instead of collapsing mastered cards to box 1 / 1h
+    nextBox = Math.max(1, baseBox - 1);
     nextEase = Math.max(1.3, Number((baseEase - 0.18).toFixed(2)));
-    nextIntervalHours = 1;
+    nextIntervalHours = Math.max(1, Math.round(baseInterval * 0.25));
     nextStreak = 0;
   } else {
     // Missed / revealed: lapse back to box 0
@@ -445,7 +460,7 @@ export function applySrsReview(
       ...prevStore.cards,
       [countryId]: card,
     },
-    totalReviews: prevStore.totalReviews + 1,
+    totalReviews: (Number(prevStore.totalReviews) || 0) + 1,
     updatedAt: now,
   };
 
@@ -511,7 +526,7 @@ export function markCountryAsKnown(
       ...prevStore.cards,
       [countryId]: card,
     },
-    totalReviews: prevStore.totalReviews + 1,
+    totalReviews: (Number(prevStore.totalReviews) || 0) + 1,
     updatedAt: now,
   };
 
@@ -969,6 +984,10 @@ export function getNearbyCountries(
 
 export function formatIntervalHours(hours: number): string {
   if (hours <= 0) return 'now';
+  if (hours < 1) {
+    const mins = Math.max(1, Math.round(hours * 60));
+    return `${mins}m`;
+  }
   if (hours < 24) return `${Math.round(hours)}h`;
   const days = Math.round(hours / 24);
   if (days === 1) return '1d';
