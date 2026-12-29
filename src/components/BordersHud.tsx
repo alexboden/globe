@@ -185,17 +185,17 @@ export function BordersHud({
             <>
               <div className="prompt-main-row">
                 <div className="prompt-target-wrap">
-                  <div className="borders-route-headline">
+                  <h1 className="borders-route-headline">
                     <span className="borders-endpoint start">
                       <CountryFlag iso2={chainChallenge.start.iso2} size="sm" />
                       <strong>{chainChallenge.start.name}</strong>
                     </span>
-                    <ArrowRight size={15} color="var(--accent-gold)" />
+                    <ArrowRight size={15} color="var(--accent-gold)" aria-hidden="true" />
                     <span className="borders-endpoint end">
                       <CountryFlag iso2={chainChallenge.end.iso2} size="sm" />
                       <strong>{chainChallenge.end.name}</strong>
                     </span>
-                  </div>
+                  </h1>
                   <div className="prompt-subtext" style={{ marginTop: 4 }}>
                     {chainComplete
                       ? `Connected in ${chainPath.length - 1} hops (optimal: ${chainChallenge.parHops})${chainMistakes > 0 ? ` · ${chainMistakes} detours` : ' · clean route!'}`
@@ -211,6 +211,7 @@ export function BordersHud({
                     className="btn"
                     onClick={onRecenter}
                     title="Re-center camera on current frontier (C)"
+                    aria-label="Re-center camera on current frontier"
                   >
                     <LocateFixed size={14} />
                   </button>
@@ -222,6 +223,7 @@ export function BordersHud({
                         onClick={onChainUndo}
                         disabled={chainPath.length <= 1}
                         title="Step back (Z)"
+                        aria-label="Step back"
                       >
                         <Undo2 size={14} />
                       </button>
@@ -305,6 +307,7 @@ export function BordersHud({
                   className="btn"
                   onClick={onRecenter}
                   title="Re-center on country (C)"
+                  aria-label="Re-center camera on target country"
                 >
                   <LocateFixed size={14} />
                 </button>

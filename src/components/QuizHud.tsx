@@ -23,6 +23,7 @@ import type {
   GameMode,
   RoundLength,
 } from '../game/types';
+import { isCoarsePointer } from '../utils/browser';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
 import { CountryFlag } from './CountryFlag';
 
@@ -97,12 +98,13 @@ export function QuizHud({
     (mode === 'flags' && flagsSubMode === 'name-country');
   const isGlobeClickMode = !isTypingMode;
 
-  // Reset input & focus on new question
+  // Reset input & focus on new question (skip programmatic focus on touch devices)
   useEffect(() => {
     setInputValue('');
     setSelectedSugIdx(0);
-    if (isTypingMode && !awaitingNext) {
-      setTimeout(() => inputRef.current?.focus(), 30);
+    if (isTypingMode && !awaitingNext && !isCoarsePointer()) {
+      const id = window.setTimeout(() => inputRef.current?.focus(), 30);
+      return () => window.clearTimeout(id);
     }
   }, [questionIndex, mode, capitalsSubMode, flagsSubMode, isTypingMode, awaitingNext]);
 
@@ -484,6 +486,7 @@ export function QuizHud({
                   className="btn"
                   onClick={onRecenter}
                   title="Re-center camera on target country (⌥C)"
+                  aria-label="Re-center camera on target country"
                 >
                   <LocateFixed size={15} />
                 </button>
@@ -571,11 +574,13 @@ export function QuizHud({
       {isTypingMode && (
         <div className="bottom-dock hud-interactive">
           {suggestions.length > 0 && (
-            <div className="suggestions-list glass-panel" role="listbox">
+            <div className="suggestions-list glass-panel" role="listbox" aria-label="Answer suggestions">
               {suggestions.map((sug, idx) => (
                 <button
                   key={sug.label}
                   type="button"
+                  role="option"
+                  aria-selected={idx === selectedSugIdx}
                   className={`suggestion-item ${idx === selectedSugIdx ? 'highlighted' : ''}`}
                   onMouseDown={(e) => {
                     e.preventDefault();
@@ -621,14 +626,19 @@ export function QuizHud({
                   }
                 }
               }}
+              aria-label={
+                mode === 'capitals'
+                  ? `Capital of ${currentTarget.name}`
+                  : 'Country name'
+              }
               placeholder={
                 awaitingNext
                   ? wasCorrect
-                    ? 'Press Enter for next country...'
-                    : 'Revealed — press Enter to continue...'
+                    ? 'Press Enter for next country…'
+                    : 'Revealed — press Enter to continue…'
                   : mode === 'capitals'
-                    ? `Type the capital of ${currentTarget.name}...`
-                    : 'Type the country name...'
+                    ? `Type the capital of ${currentTarget.name}…`
+                    : 'Type the country name…'
               }
               autoComplete="off"
               spellCheck={false}
@@ -637,6 +647,7 @@ export function QuizHud({
             <button
               type="button"
               className="btn btn-ghost"
+              aria-pressed={showSuggestions}
               style={{
                 fontSize: 11.5,
                 padding: '5px 9px',

@@ -19,7 +19,7 @@ import {
   Target,
   Trash2,
 } from 'lucide-react';
-import { COUNTRIES, type CountryMeta } from '../../data/countries';
+import { type Continent, type CountryMeta } from '../../data/countries';
 import {
   LEARNING_CONTINENT_ORDER,
   SUBREGION_CLUSTERS,
@@ -32,11 +32,13 @@ import {
   type LearnDailyNewLimit,
   type LearnRecallStyle,
   type LearnTrack,
+  type SrsPoolStats,
   type SrsStore,
   type StudyStreakSummary,
   type SubregionCluster,
 } from '../../game/srs';
 import { isCustomListSelection, type PoolSelection } from '../../game/types';
+import { COUNTRIES_BY_CONTINENT } from '../../utils/countryGroups';
 
 interface LearnHubProps {
   pool: CountryMeta[];
@@ -152,6 +154,42 @@ export function LearnHub({
     return SUBREGION_CLUSTERS.filter((c) => c.continent === selection);
   }, [selection]);
 
+  // Memoize continent & cluster SRS stats so rendering the roadmap doesn't rescan COUNTRIES every frame
+  const continentStatsMap = useMemo(() => {
+    const map = {} as Record<Continent, SrsPoolStats>;
+    if (selection !== 'World') return map;
+    for (const cont of LEARNING_CONTINENT_ORDER) {
+      map[cont] = getSrsPoolStats(COUNTRIES_BY_CONTINENT[cont], srsStore, recallStyle, nowMs);
+    }
+    return map;
+  }, [selection, srsStore, recallStyle, nowMs]);
+
+  const clusterStatsMap = useMemo(() => {
+    const map = new Map<string, SrsPoolStats>();
+    for (const cluster of visibleClusters) {
+      map.set(cluster.id, getSrsPoolStats(cluster.countries, srsStore, recallStyle, nowMs));
+    }
+    return map;
+  }, [visibleClusters, srsStore, recallStyle, nowMs]);
+
+  const clusterQueueMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getDeckQueueCounts>>();
+    for (const cluster of visibleClusters) {
+      map.set(
+        cluster.id,
+        getDeckQueueCounts(
+          cluster.countries,
+          srsStore,
+          recallStyle,
+          dailyNewLimit,
+          burySiblings,
+          nowMs,
+        ),
+      );
+    }
+    return map;
+  }, [visibleClusters, srsStore, recallStyle, dailyNewLimit, burySiblings, nowMs]);
+
   const masteredPct = poolStats.total > 0 ? (poolStats.masteredCount / poolStats.total) * 100 : 0;
   const familiarPct = poolStats.total > 0 ? (poolStats.familiarCount / poolStats.total) * 100 : 0;
   const learningPct = poolStats.total > 0 ? (poolStats.learningCount / poolStats.total) * 100 : 0;
@@ -183,6 +221,7 @@ export function LearnHub({
           type="button"
           className="btn btn-ghost learn-mobile-toggle"
           style={{ padding: '4px 8px', fontSize: 11.5 }}
+          aria-expanded={!hubCollapsedMobile}
           onClick={() => setHubCollapsedMobile((v) => !v)}
         >
           {hubCollapsedMobile ? 'Expand' : 'Map'}
@@ -511,22 +550,10 @@ export function LearnHub({
                 selection === 'World' &&
                 (!prevCluster || prevCluster.continent !== cluster.continent);
               const contIndex = LEARNING_CONTINENT_ORDER.indexOf(cluster.continent) + 1;
-              const contCountries = showContinentHeader
-                ? COUNTRIES.filter((c) => c.continent === cluster.continent)
-                : [];
-              const contStats = showContinentHeader
-                ? getSrsPoolStats(contCountries, srsStore, recallStyle, nowMs)
-                : null;
-
-              const st = getSrsPoolStats(cluster.countries, srsStore, recallStyle, nowMs);
-              const q = getDeckQueueCounts(
-                cluster.countries,
-                srsStore,
-                recallStyle,
-                dailyNewLimit,
-                burySiblings,
-                nowMs,
-              );
+              const contStats = showContinentHeader ? continentStatsMap[cluster.continent] : null;
+              const st = clusterStatsMap.get(cluster.id);
+              const q = clusterQueueMap.get(cluster.id);
+              if (!st || !q) return null;
               const mPct = st.total > 0 ? (st.masteredCount / st.total) * 100 : 0;
               const fPct = st.total > 0 ? (st.familiarCount / st.total) * 100 : 0;
               const lPct = st.total > 0 ? (st.learningCount / st.total) * 100 : 0;
@@ -544,19 +571,13 @@ export function LearnHub({
                       </span>
                     </div>
                   )}
-                  <div
-                    className="learn-cluster-row"
-                    onClick={() => onPreviewCluster(cluster)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onPreviewCluster(cluster);
-                      }
-                    }}
-                  >
-                    <div className="learn-cluster-info">
+                  <div className="learn-cluster-row">
+                    <button
+                      type="button"
+                      className="learn-cluster-info learn-cluster-info-btn"
+                      onClick={() => onPreviewCluster(cluster)}
+                      aria-label={`Preview ${cluster.name} on globe (${solid} of ${st.total} solid)`}
+                    >
                       <div className="learn-cluster-name-row">
                         <strong>{cluster.name}</strong>
                         <span className="cluster-anki-counts" title="New / Learning / Review">
@@ -577,9 +598,9 @@ export function LearnHub({
                           {solid}/{st.total}
                         </span>
                       </div>
-                    </div>
+                    </button>
 
-                    <div className="learn-cluster-cta" onClick={(e) => e.stopPropagation()}>
+                    <div className="learn-cluster-cta">
                       <button
                         type="button"
                         className={`btn ${q.reviewCount + q.learningCount > 0 ? 'btn-amber-soft' : ''}`}

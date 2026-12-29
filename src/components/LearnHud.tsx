@@ -53,6 +53,7 @@ import {
 } from '../game/srs';
 import type { FeedbackMessage, PoolSelection } from '../game/types';
 import type { WorldGeoDataset } from '../globe/geoData';
+import { isCoarsePointer } from '../utils/browser';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
 import { CountryFlag } from './CountryFlag';
 import { LearnHub } from './learn/LearnHub';
@@ -243,12 +244,13 @@ export function LearnHud({
   const isTypingMode = activeDirection === 'identify';
   const isCram = sessionKind !== 'anki';
 
-  // Reset typing input & focus when study card changes
+  // Reset typing input & focus when study card changes (skip focus on touch devices)
   useEffect(() => {
     setInputValue('');
     setSelectedSugIdx(0);
-    if (phase === 'study' && isTypingMode && !awaitingRating) {
-      setTimeout(() => inputRef.current?.focus(), 35);
+    if (phase === 'study' && isTypingMode && !awaitingRating && !isCoarsePointer()) {
+      const id = window.setTimeout(() => inputRef.current?.focus(), 35);
+      return () => window.clearTimeout(id);
     }
   }, [phase, isTypingMode, activeItem?.cardId, awaitingRating]);
 
@@ -551,7 +553,7 @@ export function LearnHud({
                 <div>
                   <h1 className="prompt-target-text">{country.name}</h1>
                   <div className="prompt-subtext">
-                    Capital: <strong style={{ color: '#fde3b4' }}>{country.capital}</strong>
+                    Capital: <strong style={{ color: 'var(--text-gold-soft)' }}>{country.capital}</strong>
                     {stats?.population ? ` · Pop ${formatPopulation(stats.population)}` : ''}
                     {` · ${country.subregion}`}
                   </div>
@@ -560,7 +562,13 @@ export function LearnHud({
 
               <div className="prompt-actions">
                 {previewIndex > 0 && (
-                  <button type="button" className="btn" onClick={onPreviewPrev} title="Previous">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={onPreviewPrev}
+                    title="Previous country"
+                    aria-label="Previous country"
+                  >
                     <ArrowLeft size={14} />
                   </button>
                 )}
@@ -877,6 +885,7 @@ export function LearnHud({
                     className="btn"
                     onClick={onRecenterTarget}
                     title="Re-center globe on highlighted country (Alt+C)"
+                    aria-label="Re-center globe on highlighted country"
                   >
                     <LocateFixed size={14} />
                   </button>
@@ -984,7 +993,12 @@ export function LearnHud({
           </div>
 
           {feedback && (
-            <div key={feedback.id} className={`feedback-toast glass-panel ${feedback.tone}`}>
+            <div
+              key={feedback.id}
+              className={`feedback-toast glass-panel ${feedback.tone}`}
+              role="status"
+              aria-live="polite"
+            >
               {feedback.tone === 'correct' && <CheckCircle2 size={16} />}
               {feedback.tone === 'wrong' && <XCircle size={16} />}
               <span>{feedback.title}</span>
@@ -1002,12 +1016,18 @@ export function LearnHud({
         {isTypingMode && !awaitingRating && (
           <div className="bottom-dock">
             {suggestions.length > 0 && (
-              <div className="suggestions-list glass-panel hud-interactive">
+              <div
+                className="suggestions-list glass-panel hud-interactive"
+                role="listbox"
+                aria-label="Answer suggestions"
+              >
                 {suggestions.map((sug, idx) => (
                   <button
                     key={sug.label}
                     type="button"
-                    className={`suggestion-item ${idx === selectedSugIdx ? 'selected' : ''}`}
+                    role="option"
+                    aria-selected={idx === selectedSugIdx}
+                    className={`suggestion-item ${idx === selectedSugIdx ? 'highlighted' : ''}`}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       handleIdentifySubmit(sug.label);
@@ -1036,6 +1056,7 @@ export function LearnHud({
                 type="text"
                 className="geo-input"
                 value={inputValue}
+                disabled={awaitingRating}
                 onChange={(e) => {
                   setInputValue(e.target.value);
                   setSelectedSugIdx(0);
@@ -1055,12 +1076,17 @@ export function LearnHud({
                     }
                   }
                 }}
+                aria-label={
+                  learnTrack === 'capitals'
+                    ? `Capital of ${currentTarget.name}`
+                    : 'Country name'
+                }
                 placeholder={
                   learnTrack === 'capitals'
-                    ? `Type the capital of ${currentTarget.name}...`
+                    ? `Type the capital of ${currentTarget.name}…`
                     : learnTrack === 'flags'
-                      ? 'Type the country for this flag...'
-                      : 'Type the highlighted country...'
+                      ? 'Type the country for this flag…'
+                      : 'Type the highlighted country…'
                 }
                 autoComplete="off"
                 spellCheck={false}

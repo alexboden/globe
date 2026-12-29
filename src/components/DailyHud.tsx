@@ -26,6 +26,7 @@ import {
   type DailyResultEntry,
 } from '../game/daily';
 import { formatTime, type FeedbackMessage } from '../game/types';
+import { copyTextToClipboard, isCoarsePointer } from '../utils/browser';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
 import { CountryFlag } from './CountryFlag';
 
@@ -93,8 +94,9 @@ export function DailyHud({
   useEffect(() => {
     setInputValue('');
     setSelectedSugIdx(0);
-    if (!completedRecord && isTyping && !awaitingNext) {
-      setTimeout(() => inputRef.current?.focus(), 35);
+    if (!completedRecord && isTyping && !awaitingNext && !isCoarsePointer()) {
+      const id = window.setTimeout(() => inputRef.current?.focus(), 35);
+      return () => window.clearTimeout(id);
     }
   }, [currentIndex, completedRecord, isTyping, awaitingNext]);
 
@@ -222,9 +224,25 @@ export function DailyHud({
           </div>
           <div>
             <h2 className="summary-title">Daily Challenge Complete</h2>
-            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-              {completedRecord.dateKey} · {formatTime(completedRecord.elapsedSeconds)}
-              {dailyStreak > 0 ? ` · 🔥 ${dailyStreak}-day daily streak` : ''}
+            <div
+              style={{
+                fontSize: 12.5,
+                color: 'var(--text-secondary)',
+                marginTop: 2,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span>
+                {completedRecord.dateKey} · {formatTime(completedRecord.elapsedSeconds)}
+              </span>
+              {dailyStreak > 0 && (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                  · <Flame size={12} color="var(--accent-gold)" /> {dailyStreak}-day daily streak
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -269,10 +287,15 @@ export function DailyHud({
             className="btn btn-primary"
             style={{ width: '100%' }}
             onClick={() => {
-              void navigator.clipboard?.writeText(shareText);
-              setCopied(true);
-              onNotify('Copied daily result to clipboard');
-              setTimeout(() => setCopied(false), 2000);
+              void copyTextToClipboard(shareText).then((ok) => {
+                if (ok) {
+                  setCopied(true);
+                  onNotify('Copied daily result to clipboard');
+                  setTimeout(() => setCopied(false), 2000);
+                } else {
+                  onNotify('Clipboard unavailable — copy failed');
+                }
+              });
             }}
           >
             {copied ? <Check size={14} /> : <Copy size={14} />}
@@ -284,11 +307,18 @@ export function DailyHud({
           {completedRecord.entries.map((entry, idx) => {
             const c = COUNTRY_BY_ID[entry.countryId];
             if (!c) return null;
+            const severity = !entry.correct
+              ? 'missed'
+              : entry.attempts <= 1 && !entry.usedHint
+                ? 'perfect'
+                : entry.attempts === 2 || entry.usedHint
+                  ? 'second'
+                  : 'third';
             return (
               <button
                 key={`${entry.countryId}-${idx}`}
                 type="button"
-                className={`missed-row ${entry.correct ? 'severity-second' : 'severity-missed'}`}
+                className={`missed-row severity-${severity}`}
                 onClick={() => onFlyToCountry(c.id)}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -298,7 +328,7 @@ export function DailyHud({
                   </strong>
                 </span>
                 <span className="missed-row-cap" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <span className="try-badge" style={{ textTransform: 'capitalize' }}>
+                  <span className={`try-badge severity-${severity}`} style={{ textTransform: 'capitalize' }}>
                     {entry.kind}
                   </span>
                   <MapPin size={12} />
@@ -465,6 +495,7 @@ export function DailyHud({
                   className="btn"
                   onClick={onRecenter}
                   title="Re-center camera (⌥C)"
+                  aria-label="Re-center camera on target country"
                 >
                   <LocateFixed size={14} />
                 </button>
@@ -558,11 +589,13 @@ export function DailyHud({
       {isTyping && (
         <div className="bottom-dock hud-interactive">
           {suggestions.length > 0 && (
-            <div className="suggestions-list glass-panel" role="listbox">
+            <div className="suggestions-list glass-panel" role="listbox" aria-label="Answer suggestions">
               {suggestions.map((sug, idx) => (
                 <button
                   key={sug.label}
                   type="button"
+                  role="option"
+                  aria-selected={idx === selectedSugIdx}
                   className={`suggestion-item ${idx === selectedSugIdx ? 'highlighted' : ''}`}
                   onMouseDown={(e) => {
                     e.preventDefault();
@@ -608,14 +641,19 @@ export function DailyHud({
                   }
                 }
               }}
+              aria-label={
+                currentQuestion.kind === 'capitals'
+                  ? `Capital of ${target.name}`
+                  : 'Country name'
+              }
               placeholder={
                 awaitingNext
                   ? wasCorrect
-                    ? 'Press Enter for next...'
-                    : 'Revealed — press Enter to continue...'
+                    ? 'Press Enter for next…'
+                    : 'Revealed — press Enter to continue…'
                   : currentQuestion.kind === 'capitals'
-                    ? `Type the capital of ${target.name}...`
-                    : 'Type the country name...'
+                    ? `Type the capital of ${target.name}…`
+                    : 'Type the country name…'
               }
               autoComplete="off"
               spellCheck={false}
@@ -623,12 +661,14 @@ export function DailyHud({
             <button
               type="button"
               className="btn btn-ghost"
+              aria-pressed={showSuggestions}
               style={{
                 fontSize: 11.5,
                 padding: '5px 9px',
                 color: showSuggestions ? 'var(--accent-gold)' : 'var(--text-muted)',
               }}
               onClick={() => setShowSuggestions((v) => !v)}
+              title="Toggle autocomplete suggestions"
             >
               Auto {showSuggestions ? 'ON' : 'OFF'}
             </button>

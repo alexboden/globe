@@ -15,7 +15,7 @@ const SIZE_DIMENSIONS: Record<FlagSize, { width: number; height: number; fontSiz
   sm: { width: 22, height: 16, fontSize: 15 },
   md: { width: 30, height: 21, fontSize: 22 },
   lg: { width: 42, height: 30, fontSize: 28 },
-  hero: { width: 88, height: 60, fontSize: 44 },
+  hero: { width: 84, height: 58, fontSize: 44 },
 };
 
 /**
@@ -58,13 +58,17 @@ export function CountryFlag({ iso2, label, size = 'sm', className = '' }: Countr
     );
   }
 
+  const isHighPriority = size === 'hero';
+  const loadingMode = size === 'hero' || size === 'lg' ? 'eager' : 'lazy';
+
   return (
     <img
       src={`https://flagcdn.com/${code}.svg`}
       alt={label ? `Flag of ${label}` : ''}
       width={dims.width}
       height={dims.height}
-      loading="lazy"
+      loading={loadingMode}
+      fetchPriority={isHighPriority ? 'high' : undefined}
       decoding="async"
       draggable={false}
       onError={() => setImgFailed(true)}

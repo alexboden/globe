@@ -6,7 +6,7 @@ import {
   parseAndValidateBackupJson,
 } from './backup';
 import { createCustomList } from './customLists';
-import { applySrsReview, createEmptySrsStore, createEmptyStudyActivity } from './srs';
+import { applyFsrsReview, createEmptySrsStore, createEmptyStudyActivity } from './srs';
 
 describe('parseAndValidateBackupJson hardening', () => {
   it('rejects non-JSON, arrays, primitives, and wrong app identifiers', () => {
@@ -62,7 +62,9 @@ describe('parseAndValidateBackupJson hardening', () => {
     expect(result.payload!.srs.countries.totalReviews).toBe(0);
     expect(result.payload!.srs.capitals.totalReviews).toBe(0);
 
-    const reviewed = applySrsReview(result.payload!.srs.countries, '250', 'easy');
+    const reviewed = applyFsrsReview(result.payload!.srs.countries, '250', 'pinpoint', 4, {
+      persist: false,
+    });
     expect(reviewed.store.totalReviews).toBe(1);
     expect(Number.isNaN(reviewed.store.totalReviews)).toBe(false);
   });

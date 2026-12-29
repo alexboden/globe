@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -6,8 +6,12 @@ import {
   Eye,
   GraduationCap,
   MapPin,
+  Moon,
   Settings2,
+  Sun,
   Upload,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -16,8 +20,15 @@ import {
   parseAndValidateBackupJson,
   type GlobeBackupPayload,
 } from '../game/backup';
+import type { GlobeTheme } from '../globe/GlobeEngine';
+import { copyTextToClipboard } from '../utils/browser';
+import { useDialogFocusTrap } from '../utils/useDialogFocusTrap';
 
 interface BackupModalProps {
+  theme: GlobeTheme;
+  onToggleTheme: () => void;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
   colorblindMode: boolean;
   onToggleColorblindMode: () => void;
   syncQuizToSrs: boolean;
@@ -29,6 +40,10 @@ interface BackupModalProps {
 }
 
 export function BackupModal({
+  theme,
+  onToggleTheme,
+  soundEnabled,
+  onToggleSound,
   colorblindMode,
   onToggleColorblindMode,
   syncQuizToSrs,
@@ -42,17 +57,9 @@ export function BackupModal({
   const [status, setStatus] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useDialogFocusTrap(modalRef, { onClose });
 
   const handleDownload = () => {
     const json = exportBackupJson();
@@ -66,12 +73,16 @@ export function BackupModal({
     setStatus({ tone: 'ok', text: 'Backup JSON downloaded.' });
   };
 
-  const handleCopyJson = () => {
+  const handleCopyJson = async () => {
     const json = exportBackupJson();
-    void navigator.clipboard?.writeText(json);
-    setCopied(true);
-    setStatus({ tone: 'ok', text: 'Backup JSON copied to clipboard.' });
-    setTimeout(() => setCopied(false), 1800);
+    const ok = await copyTextToClipboard(json);
+    if (ok) {
+      setCopied(true);
+      setStatus({ tone: 'ok', text: 'Backup JSON copied to clipboard.' });
+      setTimeout(() => setCopied(false), 1800);
+    } else {
+      setStatus({ tone: 'err', text: 'Clipboard unavailable — use Download Backup instead.' });
+    }
   };
 
   const runImport = (raw: string) => {
@@ -99,7 +110,7 @@ export function BackupModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="lists-modal records-modal glass-panel">
+      <div ref={modalRef} tabIndex={-1} className="lists-modal records-modal glass-panel">
         <div className="lists-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div className="brand-mark" style={{ width: 32, height: 32 }}>
@@ -131,6 +142,48 @@ export function BackupModal({
             <div className="settings-toggle-stack">
               <button
                 type="button"
+                role="switch"
+                aria-checked={theme === 'midnight'}
+                className={`settings-toggle-row ${theme === 'midnight' ? 'active' : ''}`}
+                onClick={onToggleTheme}
+              >
+                <div className="settings-toggle-copy">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
+                    {theme === 'midnight' ? <Moon size={14} /> : <Sun size={14} />} Midnight Globe Theme
+                  </span>
+                  <span className="settings-toggle-desc">
+                    Switch between Oceanic Atlas (bright sea) and Midnight Globe (deep night)
+                  </span>
+                </div>
+                <span className={`toggle-pill ${theme === 'midnight' ? 'on' : ''}`}>
+                  {theme === 'midnight' ? 'MIDNIGHT' : 'OCEANIC'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={soundEnabled}
+                className={`settings-toggle-row ${soundEnabled ? 'active' : ''}`}
+                onClick={onToggleSound}
+              >
+                <div className="settings-toggle-copy">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
+                    {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />} Sound Effects
+                  </span>
+                  <span className="settings-toggle-desc">
+                    Subtle chime feedback for correct answers, streaks, and completed sessions
+                  </span>
+                </div>
+                <span className={`toggle-pill ${soundEnabled ? 'on' : ''}`}>
+                  {soundEnabled ? 'ON' : 'OFF'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={colorblindMode}
                 className={`settings-toggle-row ${colorblindMode ? 'active' : ''}`}
                 onClick={onToggleColorblindMode}
               >
@@ -149,6 +202,8 @@ export function BackupModal({
 
               <button
                 type="button"
+                role="switch"
+                aria-checked={syncQuizToSrs}
                 className={`settings-toggle-row ${syncQuizToSrs ? 'active' : ''}`}
                 onClick={onToggleSyncQuizToSrs}
               >
@@ -167,6 +222,8 @@ export function BackupModal({
 
               <button
                 type="button"
+                role="switch"
+                aria-checked={showCapitalPins}
                 className={`settings-toggle-row ${showCapitalPins ? 'active' : ''}`}
                 onClick={onToggleShowCapitalPins}
               >
@@ -193,7 +250,7 @@ export function BackupModal({
                 <Download size={14} />
                 <span>Download Backup (.json)</span>
               </button>
-              <button type="button" className="btn" onClick={handleCopyJson}>
+              <button type="button" className="btn" onClick={() => void handleCopyJson()}>
                 {copied ? <Check size={14} /> : <Copy size={14} />}
                 <span>{copied ? 'Copied' : 'Copy JSON'}</span>
               </button>
@@ -209,6 +266,7 @@ export function BackupModal({
                 ref={fileInputRef}
                 type="file"
                 accept="application/json,.json"
+                aria-label="Import backup JSON file"
                 style={{ display: 'none' }}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -231,17 +289,20 @@ export function BackupModal({
                 rows={3}
                 value={pasteJson}
                 onChange={(e) => setPasteJson(e.target.value)}
-                placeholder="Or paste a previously exported Globe backup JSON here to restore..."
+                aria-label="Paste backup JSON"
+                placeholder="Or paste a previously exported Globe backup JSON here to restore…"
               />
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <span
+                  role="status"
+                  aria-live="polite"
                   style={{
                     fontSize: 12,
                     color:
                       status?.tone === 'err'
-                        ? '#fca5a5'
+                        ? 'var(--text-danger)'
                         : status?.tone === 'ok'
-                          ? '#6ee7b7'
+                          ? 'var(--text-success)'
                           : 'var(--text-secondary)',
                   }}
                 >

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
@@ -34,6 +34,8 @@ import {
 } from '../game/customLists';
 import type { GameMode, PoolSelection } from '../game/types';
 import { getWorldGeoDataset } from '../globe/geoData';
+import { copyTextToClipboard, isCoarsePointer } from '../utils/browser';
+import { useDialogFocusTrap } from '../utils/useDialogFocusTrap';
 import { CountryFlag } from './CountryFlag';
 
 export interface SessionSnapshot {
@@ -76,17 +78,10 @@ export function ListsModal({
 }: ListsModalProps) {
   const dataset = useMemo(() => getWorldGeoDataset(), []);
   const presets = useMemo(() => getStarterPresets(dataset), [dataset]);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useDialogFocusTrap(modalRef, { onClose });
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState<boolean>(Boolean(initialDraft));
@@ -94,6 +89,7 @@ export function ListsModal({
   const [draftIds, setDraftIds] = useState<Set<string>>(
     () => new Set(initialDraft?.countryIds ?? []),
   );
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Picker controls
   const [search, setSearch] = useState('');
@@ -103,6 +99,13 @@ export function ListsModal({
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
 
   const isEditorOpen = isCreating || editingId !== null;
+
+  useEffect(() => {
+    if (isEditorOpen && !isCoarsePointer()) {
+      const id = window.setTimeout(() => nameInputRef.current?.focus(), 30);
+      return () => window.clearTimeout(id);
+    }
+  }, [isEditorOpen]);
 
   const startNewList = (name = '', ids: string[] = []) => {
     setEditingId(null);
@@ -206,7 +209,7 @@ export function ListsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="lists-modal glass-panel">
+      <div ref={modalRef} tabIndex={-1} className="lists-modal glass-panel">
         {/* Modal Header */}
         <div className="lists-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -332,47 +335,88 @@ export function ListsModal({
                             </div>
                           </div>
 
-                          <div style={{ display: 'flex', gap: 4 }}>
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              style={{ padding: 6 }}
-                              onClick={() => {
-                                const url = buildShareableListUrl(list);
-                                void navigator.clipboard?.writeText(url);
-                                onNotify?.(`Copied shareable link for "${list.name}"`);
-                              }}
-                              title="Copy shareable link for this list"
-                            >
-                              <Link2 size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              style={{ padding: 6 }}
-                              onClick={() => startEditingList(list)}
-                              title="Edit list"
-                            >
-                              <Pencil size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              style={{ padding: 6 }}
-                              onClick={() => startNewList(`${list.name} (Copy)`, list.countryIds)}
-                              title="Duplicate list"
-                            >
-                              <Copy size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              style={{ padding: 6, color: '#fca5a5' }}
-                              onClick={() => onDeleteList(list.id)}
-                              title="Delete list"
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                            {confirmDeleteId === list.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  style={{ fontSize: 11.5, padding: '4px 8px' }}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger-soft"
+                                  style={{ fontSize: 11.5, padding: '4px 8px' }}
+                                  onClick={() => {
+                                    onDeleteList(list.id);
+                                    setConfirmDeleteId(null);
+                                  }}
+                                >
+                                  Delete
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  style={{ padding: 6 }}
+                                  onClick={() => {
+                                    const url = buildShareableListUrl(list);
+                                    void copyTextToClipboard(url).then((ok) => {
+                                      onNotify?.(
+                                        ok
+                                          ? `Copied shareable link for "${list.name}"`
+                                          : 'Could not copy link — clipboard unavailable',
+                                      );
+                                    });
+                                  }}
+                                  title="Copy shareable link for this list"
+                                  aria-label={`Copy shareable link for ${list.name}`}
+                                >
+                                  <Link2 size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  style={{ padding: 6 }}
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    startEditingList(list);
+                                  }}
+                                  title="Edit list"
+                                  aria-label={`Edit ${list.name}`}
+                                >
+                                  <Pencil size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  style={{ padding: 6 }}
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    startNewList(`${list.name} (Copy)`, list.countryIds);
+                                  }}
+                                  title="Duplicate list"
+                                  aria-label={`Duplicate ${list.name}`}
+                                >
+                                  <Copy size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  style={{ padding: 6, color: 'var(--text-danger)' }}
+                                  onClick={() => setConfirmDeleteId(list.id)}
+                                  title="Delete list"
+                                  aria-label={`Delete ${list.name}`}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -479,12 +523,13 @@ export function ListsModal({
           <div className="lists-modal-body">
             <div className="editor-top-row">
               <input
+                ref={nameInputRef}
                 type="text"
                 className="editor-name-input"
                 value={draftName}
                 onChange={(e) => setDraftName(e.target.value)}
-                placeholder="List name (e.g. Hard African Capitals, Balkans, Missed Set)..."
-                autoFocus
+                aria-label="Practice list name"
+                placeholder="List name (e.g. Hard African Capitals, Balkans, Missed Set)…"
               />
               <span className="stat-pill emerald" style={{ flexShrink: 0 }}>
                 {draftIds.size} selected
@@ -500,7 +545,8 @@ export function ListsModal({
                   className="editor-search-input"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Filter countries or capitals..."
+                  aria-label="Filter countries or capitals"
+                  placeholder="Filter countries or capitals…"
                 />
                 {search && (
                   <button
@@ -508,6 +554,7 @@ export function ListsModal({
                     className="btn btn-ghost"
                     style={{ padding: 3 }}
                     onClick={() => setSearch('')}
+                    aria-label="Clear filter"
                   >
                     <X size={13} />
                   </button>
@@ -556,7 +603,8 @@ export function ListsModal({
                   rows={2}
                   value={pasteText}
                   onChange={(e) => setPasteText(e.target.value)}
-                  placeholder="Paste country names separated by commas or new lines (e.g. Croatia, Slovenia, Bosnia, Serbia)..."
+                  aria-label="Paste country names"
+                  placeholder="Paste country names separated by commas or new lines (e.g. Croatia, Slovenia, Bosnia, Serbia)…"
                 />
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -597,6 +645,7 @@ export function ListsModal({
                     key={c.id}
                     type="button"
                     className={`picker-item ${checked ? 'selected' : ''}`}
+                    aria-pressed={checked}
                     onClick={() => toggleCountryId(c.id)}
                   >
                     <span className="picker-check">

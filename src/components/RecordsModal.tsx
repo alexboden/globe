@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Award, Clock, Flame, RotateCcw, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import {
   formatBlitzDurationLabel,
@@ -9,6 +9,7 @@ import {
   type QuizRecord,
 } from '../game/records';
 import { formatTime } from '../game/types';
+import { useDialogFocusTrap } from '../utils/useDialogFocusTrap';
 
 interface RecordsModalProps {
   records: PersonalRecordsStore;
@@ -31,17 +32,9 @@ function formatRelativeDate(ts: number): string {
 export function RecordsModal({ records, onClose, onClearRecords }: RecordsModalProps) {
   const [tab, setTab] = useState<RecordsTab>('all');
   const [confirmClear, setConfirmClear] = useState(false);
+  const modalRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useDialogFocusTrap(modalRef, { onClose });
 
   const quizList = useMemo<QuizRecord[]>(() => {
     const all = Object.values(records.quiz);
@@ -66,7 +59,7 @@ export function RecordsModal({ records, onClose, onClearRecords }: RecordsModalP
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="lists-modal records-modal glass-panel">
+      <div ref={modalRef} tabIndex={-1} className="lists-modal records-modal glass-panel">
         <div className="lists-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div className="brand-mark" style={{ width: 32, height: 32 }}>
