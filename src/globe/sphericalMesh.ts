@@ -18,6 +18,11 @@ const MAX_EDGE_SQ = MAX_TRI_EDGE_DEG * MAX_TRI_EDGE_DEG;
 const MAX_SUBDIV_DEPTH = 10;
 const MAX_BORDER_SEG_DEG = 1.8;
 
+/** Wrap any longitude in degrees cleanly into [-180, 180) */
+export function wrapLon(lon: number): number {
+  return ((((lon + 180) % 360) + 360) % 360) - 180;
+}
+
 /** Convert geographic [lon, lat] degrees to 3D sphere coordinates (+Y North, +Z Prime Meridian, +X 90°E) */
 export function lonLatToVec3(lon: number, lat: number, radius: number, out = new THREE.Vector3()): THREE.Vector3 {
   const phi = (90 - lat) * DEG2RAD;
@@ -295,99 +300,124 @@ export interface MergedLandGeometryResult {
   ranges: Map<string, VertexRange>;
 }
 
+interface CachedMergedLandData {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  ranges: Map<string, VertexRange>;
+  boundingSphere: THREE.Sphere;
+}
+
+const mergedLandCache = new WeakMap<GlobeFeature[], CachedMergedLandData>();
+const borderPositionsCache = new WeakMap<Position[][], Map<number, Float32Array>>();
+const graticuleCache = new Map<number, { regular: Float32Array; major: Float32Array }>();
+
 /**
  * Build a single merged, per-feature indexed spherical BufferGeometry for all world features.
  * Sharing vertex indices across adjacent triangles within each country guarantees 100% watertight
  * WebGL/Metal rasterization (zero sub-pixel diagonal seams) while keeping each country's vertices
  * contiguous for instant (<0.1ms) per-country color updates.
+ *
+ * Immutable CPU typed arrays are cached per features dataset while each call returns a fresh
+ * THREE.BufferGeometry with its own mutable color buffer so disposal stays isolated across mounts.
  */
 export function buildMergedLandGeometry(features: GlobeFeature[]): MergedLandGeometryResult {
-  const ranges = new Map<string, VertexRange>();
+  let cached = mergedLandCache.get(features);
+  if (!cached) {
+    const ranges = new Map<string, VertexRange>();
 
-  const allPositions: number[] = [];
-  const allNormals: number[] = [];
-  const allIndices: number[] = [];
+    const allPositions: number[] = [];
+    const allNormals: number[] = [];
+    const allIndices: number[] = [];
 
-  const va = new THREE.Vector3();
-  const vb = new THREE.Vector3();
-  const vc = new THREE.Vector3();
-  const ab = new THREE.Vector3();
-  const ac = new THREE.Vector3();
-  const cross = new THREE.Vector3();
-  const mid = new THREE.Vector3();
-  const invR = 1 / LAND_RADIUS;
+    const va = new THREE.Vector3();
+    const vb = new THREE.Vector3();
+    const vc = new THREE.Vector3();
+    const ab = new THREE.Vector3();
+    const ac = new THREE.Vector3();
+    const cross = new THREE.Vector3();
+    const mid = new THREE.Vector3();
+    const invR = 1 / LAND_RADIUS;
 
-  let totalVertices = 0;
+    let totalVertices = 0;
 
-  for (const gf of features) {
-    const tris: number[] = [];
-    const geom = gf.feature.geometry;
-    if (geom.type === 'Polygon') {
-      triangulatePolygonCoords(geom.coordinates, tris);
-    } else if (geom.type === 'MultiPolygon') {
-      for (const poly of geom.coordinates) {
-        triangulatePolygonCoords(poly, tris);
+    for (const gf of features) {
+      const tris: number[] = [];
+      const geom = gf.feature.geometry;
+      if (geom.type === 'Polygon') {
+        triangulatePolygonCoords(geom.coordinates, tris);
+      } else if (geom.type === 'MultiPolygon') {
+        for (const poly of geom.coordinates) {
+          triangulatePolygonCoords(poly, tris);
+        }
+      }
+      if (tris.length < 6) continue;
+
+      const featureVertStart = totalVertices;
+      const localVertMap = new Map<number, number>();
+
+      const getOrAddVertex = (v: THREE.Vector3): number => {
+        // 17-bit quantization (~106m precision) packed into a safe 51-bit integer key
+        // LAND_RADIUS = 1.0014 -> (v + 1.05) * 60000 in [2916, 123084] < 131072 (2^17)
+        const qx = Math.round((v.x + 1.05) * 60000);
+        const qy = Math.round((v.y + 1.05) * 60000);
+        const qz = Math.round((v.z + 1.05) * 60000);
+        const key = (qx * 131072 + qy) * 131072 + qz;
+        const existing = localVertMap.get(key);
+        if (existing !== undefined) return existing;
+        const idx = totalVertices++;
+        localVertMap.set(key, idx);
+        allPositions.push(v.x, v.y, v.z);
+        allNormals.push(v.x * invR, v.y * invR, v.z * invR);
+        return idx;
+      };
+
+      for (let i = 0; i < tris.length; i += 6) {
+        lonLatToVec3(tris[i], tris[i + 1], LAND_RADIUS, va);
+        lonLatToVec3(tris[i + 2], tris[i + 3], LAND_RADIUS, vb);
+        lonLatToVec3(tris[i + 4], tris[i + 5], LAND_RADIUS, vc);
+
+        // Enforce consistent outward winding so FrontSide culling never drops polygons
+        ab.subVectors(vb, va);
+        ac.subVectors(vc, va);
+        cross.crossVectors(ab, ac);
+        mid.addVectors(va, vb).add(vc);
+
+        const flip = cross.dot(mid) < 0;
+        const i0 = getOrAddVertex(va);
+        const i1 = getOrAddVertex(flip ? vc : vb);
+        const i2 = getOrAddVertex(flip ? vb : vc);
+
+        if (i0 !== i1 && i1 !== i2 && i2 !== i0) {
+          allIndices.push(i0, i1, i2);
+        }
+      }
+
+      const vertCount = totalVertices - featureVertStart;
+      if (vertCount > 0) {
+        ranges.set(gf.key, { start: featureVertStart, count: vertCount });
       }
     }
-    if (tris.length < 6) continue;
 
-    const featureVertStart = totalVertices;
-    const localVertMap = new Map<number, number>();
+    const positions = new Float32Array(allPositions);
+    const normals = new Float32Array(allNormals);
+    const indices = new Uint32Array(allIndices);
+    const boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), LAND_RADIUS);
 
-    const getOrAddVertex = (v: THREE.Vector3): number => {
-      // Quantize to ~1e-4 (~600m) and pack into a safe 53-bit integer key (zero string allocations!)
-      const qx = Math.round((v.x + 2) * 1e4);
-      const qy = Math.round((v.y + 2) * 1e4);
-      const qz = Math.round((v.z + 2) * 1e4);
-      const key = qx * 1e10 + qy * 1e5 + qz;
-      const existing = localVertMap.get(key);
-      if (existing !== undefined) return existing;
-      const idx = totalVertices++;
-      localVertMap.set(key, idx);
-      allPositions.push(v.x, v.y, v.z);
-      allNormals.push(v.x * invR, v.y * invR, v.z * invR);
-      return idx;
-    };
-
-    for (let i = 0; i < tris.length; i += 6) {
-      lonLatToVec3(tris[i], tris[i + 1], LAND_RADIUS, va);
-      lonLatToVec3(tris[i + 2], tris[i + 3], LAND_RADIUS, vb);
-      lonLatToVec3(tris[i + 4], tris[i + 5], LAND_RADIUS, vc);
-
-      // Enforce consistent outward winding so FrontSide culling never drops polygons
-      ab.subVectors(vb, va);
-      ac.subVectors(vc, va);
-      cross.crossVectors(ab, ac);
-      mid.addVectors(va, vb).add(vc);
-
-      const flip = cross.dot(mid) < 0;
-      const i0 = getOrAddVertex(va);
-      const i1 = getOrAddVertex(flip ? vc : vb);
-      const i2 = getOrAddVertex(flip ? vb : vc);
-
-      if (i0 !== i1 && i1 !== i2 && i2 !== i0) {
-        allIndices.push(i0, i1, i2);
-      }
-    }
-
-    const vertCount = totalVertices - featureVertStart;
-    if (vertCount > 0) {
-      ranges.set(gf.key, { start: featureVertStart, count: vertCount });
-    }
+    cached = { positions, normals, indices, ranges, boundingSphere };
+    mergedLandCache.set(features, cached);
   }
 
-  const positions = new Float32Array(allPositions);
-  const normals = new Float32Array(allNormals);
-  const colors = new Float32Array(totalVertices * 3);
+  const colors = new Float32Array(cached.positions.length);
 
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('position', new THREE.BufferAttribute(cached.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(cached.normals, 3));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geometry.setIndex(allIndices);
-  geometry.computeBoundingSphere();
+  geometry.setIndex(new THREE.BufferAttribute(cached.indices, 1));
+  geometry.boundingSphere = cached.boundingSphere.clone();
 
-  return { geometry, ranges };
+  return { geometry, ranges: cached.ranges };
 }
 
 /**
@@ -395,6 +425,10 @@ export function buildMergedLandGeometry(features: GlobeFeature[]): MergedLandGeo
  * [x1,y1,z1, x2,y2,z2, ...] suitable for Three.js LineSegmentsGeometry.setPositions().
  */
 export function buildBorderSegmentPositions(polylines: Position[][], radius: number): Float32Array {
+  let byRadius = borderPositionsCache.get(polylines);
+  const existing = byRadius?.get(radius);
+  if (existing) return existing;
+
   const pts: number[] = [];
   const pA = new THREE.Vector3();
   const pB = new THREE.Vector3();
@@ -434,7 +468,13 @@ export function buildBorderSegmentPositions(polylines: Position[][], radius: num
     }
   }
 
-  return new Float32Array(pts);
+  const out = new Float32Array(pts);
+  if (!byRadius) {
+    byRadius = new Map<number, Float32Array>();
+    borderPositionsCache.set(polylines, byRadius);
+  }
+  byRadius.set(radius, out);
+  return out;
 }
 
 /** Extract all outer and hole rings of a feature for crisp highlight outlines */
@@ -472,10 +512,21 @@ export function buildGreatCircleArcPositions(
   // Gentle arc lift proportional to angular separation so short hops stay low and long hops arch gracefully
   const maxLift = Math.min(0.14, 0.012 + omega * 0.055);
   const sinOmega = Math.sin(omega);
+  const isCoincident = dot > 0.9999;
+  const isAntipodal = dot < -0.9999;
+
+  // For nearly antipodal points, pick a stable orthogonal unit axis so the arc never collapses through the core
+  let orthoAxis: THREE.Vector3 | null = null;
+  if (isAntipodal) {
+    const ref = Math.abs(start.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+    orthoAxis = new THREE.Vector3().crossVectors(start, ref).normalize();
+  }
 
   const sampleAt = (t: number, out: THREE.Vector3) => {
-    if (sinOmega < 1e-4) {
+    if (isCoincident) {
       out.copy(start).lerp(end, t).normalize();
+    } else if (isAntipodal && orthoAxis) {
+      out.copy(start).applyAxisAngle(orthoAxis, t * Math.PI).normalize();
     } else {
       const a = Math.sin((1 - t) * omega) / sinOmega;
       const b = Math.sin(t * omega) / sinOmega;
@@ -509,46 +560,55 @@ export function buildGraticuleGeometry(stepDeg = 15): {
   regular: THREE.BufferGeometry;
   major: THREE.BufferGeometry;
 } {
-  const regularPts: number[] = [];
-  const majorPts: number[] = [];
-  const pA = new THREE.Vector3();
-  const pB = new THREE.Vector3();
+  let cached = graticuleCache.get(stepDeg);
+  if (!cached) {
+    const regularPts: number[] = [];
+    const majorPts: number[] = [];
+    const pA = new THREE.Vector3();
+    const pB = new THREE.Vector3();
 
-  // Parallels (latitude circles)
-  for (let lat = -75; lat <= 75; lat += stepDeg) {
-    const target = lat === 0 ? majorPts : regularPts;
-    for (let lon = -180; lon < 180; lon += 3) {
-      lonLatToVec3(lon, lat, GRATICULE_RADIUS, pA);
-      lonLatToVec3(lon + 3, lat, GRATICULE_RADIUS, pB);
-      target.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+    // Parallels (latitude circles)
+    for (let lat = -75; lat <= 75; lat += stepDeg) {
+      const target = lat === 0 ? majorPts : regularPts;
+      for (let lon = -180; lon < 180; lon += 3) {
+        lonLatToVec3(lon, lat, GRATICULE_RADIUS, pA);
+        lonLatToVec3(lon + 3, lat, GRATICULE_RADIUS, pB);
+        target.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+      }
     }
-  }
 
-  // Tropics (23.44° N/S)
-  for (const lat of [-23.436, 23.436]) {
-    for (let lon = -180; lon < 180; lon += 4) {
-      if (Math.floor((lon + 180) / 4) % 2 === 1) continue; // subtle dashed line!
-      lonLatToVec3(lon, lat, GRATICULE_RADIUS, pA);
-      lonLatToVec3(lon + 3, lat, GRATICULE_RADIUS, pB);
-      regularPts.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+    // Tropics (23.44° N/S)
+    for (const lat of [-23.436, 23.436]) {
+      for (let lon = -180; lon < 180; lon += 4) {
+        if (Math.floor((lon + 180) / 4) % 2 === 1) continue; // subtle dashed line!
+        lonLatToVec3(lon, lat, GRATICULE_RADIUS, pA);
+        lonLatToVec3(lon + 3, lat, GRATICULE_RADIUS, pB);
+        regularPts.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+      }
     }
-  }
 
-  // Meridians (longitude arcs)
-  for (let lon = -180; lon < 180; lon += stepDeg) {
-    const target = lon === 0 ? majorPts : regularPts;
-    for (let lat = -84; lat < 84; lat += 3) {
-      lonLatToVec3(lon, lat, GRATICULE_RADIUS, pA);
-      lonLatToVec3(lon, lat + 3, GRATICULE_RADIUS, pB);
-      target.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+    // Meridians (longitude arcs)
+    for (let lon = -180; lon < 180; lon += stepDeg) {
+      const target = lon === 0 ? majorPts : regularPts;
+      for (let lat = -84; lat < 84; lat += 3) {
+        lonLatToVec3(lon, lat, GRATICULE_RADIUS, pA);
+        lonLatToVec3(lon, lat + 3, GRATICULE_RADIUS, pB);
+        target.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+      }
     }
+
+    cached = {
+      regular: new Float32Array(regularPts),
+      major: new Float32Array(majorPts),
+    };
+    graticuleCache.set(stepDeg, cached);
   }
 
   const regular = new THREE.BufferGeometry();
-  regular.setAttribute('position', new THREE.Float32BufferAttribute(regularPts, 3));
+  regular.setAttribute('position', new THREE.BufferAttribute(cached.regular, 3));
 
   const major = new THREE.BufferGeometry();
-  major.setAttribute('position', new THREE.Float32BufferAttribute(majorPts, 3));
+  major.setAttribute('position', new THREE.BufferAttribute(cached.major, 3));
 
   return { regular, major };
 }

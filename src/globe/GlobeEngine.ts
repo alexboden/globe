@@ -18,6 +18,7 @@ import {
   buildMergedLandGeometry,
   lonLatToVec3,
   vec3ToLonLat,
+  wrapLon,
   type VertexRange,
 } from './sphericalMesh';
 
@@ -84,7 +85,7 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     oceanDeep: 0x0f2d4a,
     oceanRim: 0x1d527d,
     atmosphere: 0x5ab0ff,
-    atmosphereOpacity: 0.42,
+    atmosphereOpacity: 0.48,
     graticule: 0x7cb5e8,
     graticuleOpacity: 0.11,
     graticuleMajor: 0x9cd0ff,
@@ -115,7 +116,7 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     oceanDeep: 0x091628,
     oceanRim: 0x143356,
     atmosphere: 0x38bdf8,
-    atmosphereOpacity: 0.38,
+    atmosphereOpacity: 0.42,
     graticule: 0x6495c4,
     graticuleOpacity: 0.09,
     graticuleMajor: 0x7ec0f5,
@@ -166,6 +167,18 @@ export interface GlobeEngineCallbacks {
   onZoomChange?: (distance: number) => void;
 }
 
+export interface GlobeEngineInitialOptions {
+  theme?: GlobeTheme;
+  colorblindMode?: boolean;
+  countryStates?: Map<string, CountryState>;
+  capitalPin?: CapitalPinData | null;
+  showMicrostateDots?: boolean;
+  showLabels?: boolean;
+  showWaterLabels?: boolean;
+  hideSpoilerWaterLabels?: boolean;
+  autoRotate?: boolean;
+}
+
 interface FlyAnimation {
   startTime: number;
   duration: number;
@@ -185,6 +198,7 @@ interface WrongFlash {
 interface ActiveDistanceArc {
   mesh: LineSegments2;
   mat: LineMaterial;
+  totalSegments: number;
   startTime: number;
   duration: number;
 }
@@ -245,6 +259,22 @@ const RAD2DEG = 180 / Math.PI;
 const BASE_FOV_DEG = 42;
 const BASE_TAN_HALF_FOV = Math.tan((BASE_FOV_DEG * 0.5) * DEG2RAD);
 
+// Explicit render order across globe layers for deterministic transparency & zero Z-fighting
+const RENDER_ORDER = {
+  STARS: -1,
+  OCEAN: 0,
+  GRATICULE: 1,
+  LAND: 2,
+  COAST: 3,
+  INTERNAL_BORDERS: 4,
+  MICROSTATES: 5,
+  HOVER_OUTLINE: 6,
+  TARGET_OUTLINE: 7,
+  CAPITAL_PIN: 8,
+  ACTIVE_ARC: 9,
+  ATMOSPHERE: 10,
+} as const;
+
 /** Compute aspect-aware vertical FOV so portrait phones frame the whole globe cleanly without side clipping */
 function computeAdaptiveFov(width: number, height: number): number {
   const aspect = width / Math.max(1, height);
@@ -277,10 +307,36 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
 function normalizeLonDelta(from: number, to: number): number {
-  let d = ((to - from + 540) % 360) - 180;
-  if (d < -180) d += 360;
-  return d;
+  return wrapLon(to - from);
+}
+
+function createStarSpriteTexture(): THREE.CanvasTexture | null {
+  const canvas = document.createElement('canvas');
+  canvas.width = 32;
+  canvas.height = 32;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  grad.addColorStop(0.32, 'rgba(235, 246, 255, 0.82)');
+  grad.addColorStop(0.7, 'rgba(180, 220, 255, 0.22)');
+  grad.addColorStop(1, 'rgba(180, 220, 255, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 32, 32);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function freezeStaticMatrix(obj: THREE.Object3D): void {
+  obj.updateMatrix();
+  obj.matrixAutoUpdate = false;
 }
 
 export class GlobeEngine {
@@ -296,6 +352,7 @@ export class GlobeEngine {
   private globeGroup: THREE.Group;
 
   // Meshes & materials
+  private starTexture: THREE.CanvasTexture | null = null;
   private oceanMesh!: THREE.Mesh;
   private oceanMaterial!: THREE.ShaderMaterial;
   private atmosphereMaterial!: THREE.ShaderMaterial;
@@ -316,8 +373,15 @@ export class GlobeEngine {
   private targetOutlineMat: LineMaterial;
   private outlinePositionsCache = new Map<string, Float32Array>();
 
-  // Microstate rings
-  private microstateRings = new Map<string, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; feature: GlobeFeature }>();
+  // Instanced microstate rings (1 draw call for all ~50 microstates!)
+  private microstateInstancedMesh!: THREE.InstancedMesh;
+  private microstateIndexByKey = new Map<string, number>();
+  private microstateKeys: string[] = [];
+  private microstateBasePos: THREE.Vector3[] = [];
+  private microstateBaseQuat: THREE.Quaternion[] = [];
+  private microstateVisible: boolean[] = [];
+  private lastMicroZoomT = -1;
+  private microstateTransformsDirty = true;
 
   // Capital city pin (true geographic lat/lon of capital)
   private capitalPin: CapitalPinData | null = null;
@@ -334,6 +398,7 @@ export class GlobeEngine {
   private targetKey: string | null = null;
   private selectedKey: string | null = null;
   private wrongFlashes: WrongFlash[] = [];
+  private flashTimers = new Set<number>();
   private showMicrostateDots = true;
   private showLabels = false;
   private showWaterLabels = true;
@@ -344,6 +409,7 @@ export class GlobeEngine {
   private labelCtx: CanvasRenderingContext2D | null;
   private labelItems: LabelItem[] = [];
   private waterLabelItems: WaterLabelItem[] = [];
+  private textWidthCache = new Map<string, number>();
   private labelProjVec = new THREE.Vector3();
   private labelCamDir = new THREE.Vector3();
 
@@ -373,6 +439,9 @@ export class GlobeEngine {
   private pinchStartCamDist = DEFAULT_DISTANCE;
   private lastHoverClientX = 0;
   private lastHoverClientY = 0;
+  private pendingHoverPick = false;
+  private pendingHoverX = 0;
+  private pendingHoverY = 0;
 
   // Raycaster & reusable scratch objects (zero per-frame heap allocations)
   private raycaster = new THREE.Raycaster();
@@ -380,23 +449,50 @@ export class GlobeEngine {
   private rayHit = new THREE.Vector3();
   private pickNdc = new THREE.Vector2();
   private tmpColor = new THREE.Color();
+  private tmpMatrix = new THREE.Matrix4();
+  private tmpScale = new THREE.Vector3();
   private tmpTestCam = new THREE.PerspectiveCamera();
 
-  // On-demand rendering dirty tracking (saves GPU & battery when idle)
+  // On-demand zero-CPU rendering loop state
   private needsRender = true;
   private renderFrameCount = 0;
-
   private animFrameId = 0;
+  private isLoopActive = false;
+  private contextLost = false;
   private resizeObserver: ResizeObserver;
   private disposed = false;
   private width = 1;
   private height = 1;
   private lastFrameTime = performance.now();
 
-  constructor(container: HTMLElement, callbacks: GlobeEngineCallbacks = {}) {
+  constructor(
+    container: HTMLElement,
+    callbacks: GlobeEngineCallbacks = {},
+    initialOptions: GlobeEngineInitialOptions = {},
+  ) {
     this.container = container;
     this.callbacks = callbacks;
     this.dataset = getWorldGeoDataset();
+
+    // Apply initial visual options before building GPU resources (zero initial theme flash or redundant recolors)
+    if (initialOptions.theme !== undefined) this.theme = initialOptions.theme;
+    if (initialOptions.colorblindMode !== undefined) this.colorblindMode = initialOptions.colorblindMode;
+    if (initialOptions.showMicrostateDots !== undefined) {
+      this.showMicrostateDots = initialOptions.showMicrostateDots;
+    }
+    if (initialOptions.showLabels !== undefined) this.showLabels = initialOptions.showLabels;
+    if (initialOptions.showWaterLabels !== undefined) this.showWaterLabels = initialOptions.showWaterLabels;
+    if (initialOptions.hideSpoilerWaterLabels !== undefined) {
+      this.hideSpoilerWaterLabels = initialOptions.hideSpoilerWaterLabels;
+    }
+    if (initialOptions.autoRotate !== undefined) this.autoRotate = initialOptions.autoRotate;
+    if (initialOptions.countryStates) {
+      this.countryStates = new Map(initialOptions.countryStates);
+      for (const [key, st] of this.countryStates.entries()) {
+        if (st === 'target') this.targetKey = key;
+        if (st === 'selected') this.selectedKey = key;
+      }
+    }
 
     this.width = Math.max(1, container.clientWidth);
     this.height = Math.max(1, container.clientHeight);
@@ -409,7 +505,7 @@ export class GlobeEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(this.width, this.height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.0;
     container.appendChild(this.renderer.domElement);
 
     // 2D HiDPI overlay canvas for crisp, non-overlapping Explore country labels
@@ -424,28 +520,34 @@ export class GlobeEngine {
     this.syncLabelCanvasSize();
 
     this.scene = new THREE.Scene();
+    const initialNear = Math.max(0.03, (this.camDist - 1.0) * 0.2);
     this.camera = new THREE.PerspectiveCamera(
       computeAdaptiveFov(this.width, this.height),
       this.width / this.height,
-      0.03,
+      initialNear,
       30,
     );
     this.applyCameraProjection();
     this.globeGroup = new THREE.Group();
+    freezeStaticMatrix(this.globeGroup);
     this.scene.add(this.globeGroup);
 
+    const pal = this.getPalette();
+
     this.hoverOutlineMat = new LineMaterial({
-      color: PALETTES[this.theme].highlightHover,
+      color: pal.highlightHover,
       linewidth: 2.8,
       transparent: true,
       opacity: 0.95,
+      depthWrite: false,
       resolution: new THREE.Vector2(this.width, this.height),
     });
 
     this.targetOutlineMat = new LineMaterial({
-      color: PALETTES[this.theme].highlightTarget,
+      color: this.targetKey ? pal.highlightTarget : pal.highlightSelected,
       linewidth: 3.2,
-      transparent: true,
+      transparent: false,
+      alphaToCoverage: true,
       opacity: 1.0,
       resolution: new THREE.Vector2(this.width, this.height),
     });
@@ -459,14 +561,29 @@ export class GlobeEngine {
     this.setupLabelItems();
     this.setupWaterLabelItems();
     this.recolorAllCountries();
+    this.updateTargetOutline();
+    this.updateMicrostateColors();
+    if (initialOptions.capitalPin) {
+      this.setCapitalPin(initialOptions.capitalPin);
+    }
     this.updateCameraPosition();
+
+    // Re-measure cached label widths once web fonts finish loading
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (this.disposed) return;
+        this.textWidthCache.clear();
+        this.requestRender();
+      });
+    }
 
     this.bindEvents();
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
 
     this.lastFrameTime = performance.now();
-    this.animate();
+    // Schedule initial render asynchronously on rAF rather than synchronously in constructor
+    this.requestRender();
   }
 
   public getDataset(): WorldGeoDataset {
@@ -481,6 +598,15 @@ export class GlobeEngine {
 
   public requestRender(): void {
     this.needsRender = true;
+    this.scheduleNextFrame();
+  }
+
+  private scheduleNextFrame(): void {
+    if (this.disposed || this.contextLost || this.animFrameId !== 0) return;
+    if (!this.isLoopActive) {
+      this.lastFrameTime = performance.now();
+    }
+    this.animFrameId = requestAnimationFrame(this.animate);
   }
 
   public getRenderStats(): GlobeRenderStats {
@@ -492,7 +618,13 @@ export class GlobeEngine {
 
   private hasActiveMotion(): boolean {
     if (this.flyAnim || this.isDragging || this.autoRotate) return true;
-    if (this.wrongFlashes.length > 0 || this.activeArc !== null) return true;
+    if (this.activeArc !== null) return true;
+    if (this.wrongFlashes.length > 0) {
+      const now = performance.now();
+      for (let i = 0; i < this.wrongFlashes.length; i++) {
+        if (this.wrongFlashes[i].until <= now) return true;
+      }
+    }
     if (Math.abs(this.velLonPerSec) > 0.08 || Math.abs(this.velLatPerSec) > 0.08) return true;
     if (Math.abs(this.targetLogAlt - this.curLogAlt) > 0.0004) return true;
     const dLon = normalizeLonDelta(this.camLon, this.targetLon);
@@ -501,19 +633,21 @@ export class GlobeEngine {
   }
 
   private setupLighting(): void {
-    // Balanced cartographic studio lighting: soft directional key + hemisphere fill so no side is black
+    // Balanced cartographic studio lighting: uniform hemisphere balance (no dark Southern Hemisphere)
+    // and camera-space key/rim lights anchored safely in front of the globe at every zoom level.
     const ambient = new THREE.AmbientLight(0xffffff, 0.72);
     this.scene.add(ambient);
 
-    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x3b4d63, 0.45);
+    const hemi = new THREE.HemisphereLight(0xf2f7ff, 0xd4e0ec, 0.2);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfffaf0, 0.72);
-    key.position.set(4, 5, 6);
+    const key = new THREE.DirectionalLight(0xfffaf0, 0.85);
+    key.position.set(3.5, 4.0, 5.5);
     this.camera.add(key);
 
-    const rim = new THREE.DirectionalLight(0x9bd0ff, 0.25);
-    rim.position.set(-5, -2, -4);
+    // Positive Z keeps the grazing rim light on the camera side even when zoomed right down to the surface
+    const rim = new THREE.DirectionalLight(0x9bd0ff, 0.32);
+    rim.position.set(-5.0, -1.5, 1.5);
     this.camera.add(rim);
 
     this.scene.add(this.camera);
@@ -533,23 +667,30 @@ export class GlobeEngine {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.starTexture = createStarSpriteTexture();
     const mat = new THREE.PointsMaterial({
       color: 0xcbe4ff,
-      size: 0.045,
+      size: this.starTexture ? 0.075 : 0.045,
+      map: this.starTexture ?? undefined,
+      alphaTest: 0.01,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.5,
       depthWrite: false,
     });
     const stars = new THREE.Points(geo, mat);
+    stars.renderOrder = RENDER_ORDER.STARS;
+    freezeStaticMatrix(stars);
     this.scene.add(stars);
   }
 
   private setupOceanAndAtmosphere(): void {
-    const pal = PALETTES[this.theme];
+    const pal = this.getPalette();
 
-    // Bathymetric shaded ocean sphere with subtle Fresnel limb depth
+    // Bathymetric shaded ocean sphere with subtle Fresnel limb depth, proper ACES tone mapping,
+    // sRGB output encoding, and dithering to eliminate smooth-gradient color banding.
     const oceanGeo = new THREE.SphereGeometry(OCEAN_RADIUS, 96, 96);
     this.oceanMaterial = new THREE.ShaderMaterial({
+      dithering: true,
       uniforms: {
         uDeepColor: { value: new THREE.Color(pal.oceanDeep) },
         uRimColor: { value: new THREE.Color(pal.oceanRim) },
@@ -578,23 +719,28 @@ export class GlobeEngine {
           vec3 N = normalize(vNormalView);
           vec3 V = normalize(vViewPos);
           float ndotv = clamp(dot(N, V), 0.0, 1.0);
-          float fresnel = pow(1.0 - ndotv, 2.4);
-          float diffuse = clamp(dot(N, uLightDir), 0.0, 1.0) * 0.22 + 0.84;
+          float fresnel = pow(1.0 - ndotv, 2.2);
+          float diffuse = clamp(dot(N, uLightDir), 0.0, 1.0) * 0.34 + 0.74;
           // Subtle latitude ocean depth modulation
-          float latBand = 0.04 * cos(vWorldPos.y * 4.5);
-          vec3 col = mix(uDeepColor, uRimColor, fresnel * 0.75 + latBand) * diffuse;
-          // Soft specular ocean sheen
+          float latBand = 0.05 * cos(vWorldPos.y * 4.5);
+          vec3 col = mix(uDeepColor, uRimColor, clamp(fresnel * 0.75 + latBand, 0.0, 1.0)) * diffuse;
+          // Soft specular ocean sheen calibrated for linear-to-sRGB pipeline
           vec3 H = normalize(uLightDir + V);
-          float spec = pow(max(dot(N, H), 0.0), 36.0) * 0.09;
-          col += vec3(0.75, 0.9, 1.0) * spec;
+          float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.032;
+          col += vec3(0.68, 0.86, 1.0) * spec;
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          #include <dithering_fragment>
         }
       `,
     });
     this.oceanMesh = new THREE.Mesh(oceanGeo, this.oceanMaterial);
+    this.oceanMesh.renderOrder = RENDER_ORDER.OCEAN;
+    freezeStaticMatrix(this.oceanMesh);
     this.globeGroup.add(this.oceanMesh);
 
-    // Subtle atmospheric Fresnel halo around the planet limb
+    // Subtle atmospheric Fresnel halo around the planet limb (feathers smoothly to 0 at outer silhouette)
     const atmoGeo = new THREE.SphereGeometry(1.075, 64, 64);
     this.atmosphereMaterial = new THREE.ShaderMaterial({
       uniforms: {
@@ -619,8 +765,11 @@ export class GlobeEngine {
         void main() {
           vec3 N = normalize(vNormalView);
           vec3 V = normalize(vViewPos);
-          float intensity = pow(clamp(0.58 - dot(N, V), 0.0, 1.0), 3.0);
+          float rim = clamp(-dot(N, V), 0.0, 1.0);
+          float intensity = pow(smoothstep(0.0, 0.55, rim), 2.4);
           gl_FragColor = vec4(uColor, intensity * uOpacity);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
       side: THREE.BackSide,
@@ -629,11 +778,13 @@ export class GlobeEngine {
       depthWrite: false,
     });
     const atmoMesh = new THREE.Mesh(atmoGeo, this.atmosphereMaterial);
+    atmoMesh.renderOrder = RENDER_ORDER.ATMOSPHERE;
+    freezeStaticMatrix(atmoMesh);
     this.globeGroup.add(atmoMesh);
   }
 
   private setupGraticule(): void {
-    const pal = PALETTES[this.theme];
+    const pal = this.getPalette();
     const { regular, major } = buildGraticuleGeometry(15);
 
     this.graticuleRegularMat = new THREE.LineBasicMaterial({
@@ -649,12 +800,19 @@ export class GlobeEngine {
       depthWrite: false,
     });
 
-    this.globeGroup.add(new THREE.LineSegments(regular, this.graticuleRegularMat));
-    this.globeGroup.add(new THREE.LineSegments(major, this.graticuleMajorMat));
+    const regularLines = new THREE.LineSegments(regular, this.graticuleRegularMat);
+    regularLines.renderOrder = RENDER_ORDER.GRATICULE;
+    freezeStaticMatrix(regularLines);
+    this.globeGroup.add(regularLines);
+
+    const majorLines = new THREE.LineSegments(major, this.graticuleMajorMat);
+    majorLines.renderOrder = RENDER_ORDER.GRATICULE;
+    freezeStaticMatrix(majorLines);
+    this.globeGroup.add(majorLines);
   }
 
   private setupLandAndBorders(): void {
-    const pal = PALETTES[this.theme];
+    const pal = this.getPalette();
 
     // 1. Merged spherical country polygon mesh (1 draw call for all 242 landmasses!)
     const { geometry, ranges } = buildMergedLandGeometry(this.dataset.features);
@@ -666,23 +824,28 @@ export class GlobeEngine {
       side: THREE.FrontSide,
     });
     const landMesh = new THREE.Mesh(this.landGeometry, landMat);
+    landMesh.renderOrder = RENDER_ORDER.LAND;
+    freezeStaticMatrix(landMesh);
     this.globeGroup.add(landMesh);
 
-    // 2. Crisp anti-aliased Coastlines (LineSegments2)
+    // 2. Crisp anti-aliased Coastlines (LineSegments2 with MSAA alphaToCoverage)
     const coastPositions = buildBorderSegmentPositions(this.dataset.coastlines, COASTLINE_RADIUS);
     const coastGeo = new LineSegmentsGeometry();
     coastGeo.setPositions(coastPositions);
     this.coastBorderMat = new LineMaterial({
       color: pal.borderCoast,
       linewidth: 1.35,
-      transparent: true,
-      opacity: 0.85,
+      transparent: false,
+      alphaToCoverage: true,
+      opacity: 0.9,
       resolution: new THREE.Vector2(this.width, this.height),
     });
     this.coastBorderLines = new LineSegments2(coastGeo, this.coastBorderMat);
+    this.coastBorderLines.renderOrder = RENDER_ORDER.COAST;
+    freezeStaticMatrix(this.coastBorderLines);
     this.globeGroup.add(this.coastBorderLines);
 
-    // 3. Crisp anti-aliased Internal Country Borders (LineSegments2 — unmistakable borders!)
+    // 3. Crisp anti-aliased Internal Country Borders (LineSegments2 with MSAA alphaToCoverage)
     const internalPositions = buildBorderSegmentPositions(
       this.dataset.internalBorders,
       BORDER_RADIUS,
@@ -692,36 +855,62 @@ export class GlobeEngine {
     this.internalBorderMat = new LineMaterial({
       color: pal.borderInternal,
       linewidth: 1.8,
-      transparent: true,
-      opacity: 0.94,
+      transparent: false,
+      alphaToCoverage: true,
+      opacity: 0.96,
       resolution: new THREE.Vector2(this.width, this.height),
     });
     this.internalBorderLines = new LineSegments2(internalGeo, this.internalBorderMat);
+    this.internalBorderLines.renderOrder = RENDER_ORDER.INTERNAL_BORDERS;
+    freezeStaticMatrix(this.internalBorderLines);
     this.globeGroup.add(this.internalBorderLines);
   }
 
   private setupMicrostateRings(): void {
-    const pal = PALETTES[this.theme];
+    const pal = this.getPalette();
+    const count = this.dataset.microstates.length;
     const ringGeo = new THREE.RingGeometry(0.68, 1.0, 28);
-    const up = new THREE.Vector3(0, 0, 1);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.86,
+      side: THREE.FrontSide,
+      depthWrite: false,
+    });
 
-    for (const ms of this.dataset.microstates) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: pal.microRing,
-        transparent: true,
-        opacity: 0.65,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(ringGeo, mat);
+    this.microstateInstancedMesh = new THREE.InstancedMesh(ringGeo, ringMat, Math.max(1, count));
+    this.microstateInstancedMesh.count = count;
+    this.microstateInstancedMesh.renderOrder = RENDER_ORDER.MICROSTATES;
+    this.microstateInstancedMesh.frustumCulled = false;
+
+    const up = new THREE.Vector3(0, 0, 1);
+    this.tmpColor.setHex(pal.microRing);
+
+    for (let i = 0; i < count; i++) {
+      const ms = this.dataset.microstates[i];
       const pos = lonLatToVec3(ms.focusCenter[0], ms.focusCenter[1], MARKER_RADIUS);
-      mesh.position.copy(pos);
       const normal = pos.clone().normalize();
-      mesh.quaternion.setFromUnitVectors(up, normal);
-      mesh.scale.setScalar(0.011);
-      this.globeGroup.add(mesh);
-      this.microstateRings.set(ms.key, { mesh, mat, feature: ms });
+      const quat = new THREE.Quaternion().setFromUnitVectors(up, normal);
+
+      this.microstateIndexByKey.set(ms.key, i);
+      this.microstateKeys.push(ms.key);
+      this.microstateBasePos.push(pos);
+      this.microstateBaseQuat.push(quat);
+      this.microstateVisible.push(this.showMicrostateDots);
+
+      this.tmpScale.setScalar(this.showMicrostateDots ? 0.011 : 0);
+      this.tmpMatrix.compose(pos, quat, this.tmpScale);
+      this.microstateInstancedMesh.setMatrixAt(i, this.tmpMatrix);
+      this.microstateInstancedMesh.setColorAt(i, this.tmpColor);
     }
+
+    this.microstateInstancedMesh.instanceMatrix.needsUpdate = true;
+    if (this.microstateInstancedMesh.instanceColor) {
+      this.microstateInstancedMesh.instanceColor.needsUpdate = true;
+    }
+    freezeStaticMatrix(this.microstateInstancedMesh);
+    this.globeGroup.add(this.microstateInstancedMesh);
+    this.microstateTransformsDirty = true;
   }
 
   public setTheme(theme: GlobeTheme): void {
@@ -747,7 +936,7 @@ export class GlobeEngine {
 
     this.recolorAllCountries();
     this.updateMicrostateColors();
-    this.needsRender = true;
+    this.requestRender();
   }
 
   public setColorblindMode(enabled: boolean): void {
@@ -759,7 +948,7 @@ export class GlobeEngine {
     );
     this.recolorAllCountries();
     this.updateMicrostateColors();
-    this.needsRender = true;
+    this.requestRender();
   }
 
   public setCapitalPin(pin: CapitalPinData | null): void {
@@ -796,27 +985,33 @@ export class GlobeEngine {
       const coreGeo = new THREE.CircleGeometry(0.42, 20);
       const coreMat = new THREE.MeshBasicMaterial({
         color: 0xfef08a,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
         depthWrite: false,
       });
       const core = new THREE.Mesh(coreGeo, coreMat);
+      core.renderOrder = RENDER_ORDER.CAPITAL_PIN;
 
       const ringGeo = new THREE.RingGeometry(0.62, 1.0, 24);
       const ringMat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
         opacity: 0.92,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
         depthWrite: false,
       });
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.position.z = 0.0002;
+      ring.renderOrder = RENDER_ORDER.CAPITAL_PIN;
 
       group.add(core);
       group.add(ring);
       group.position.copy(pos);
       group.quaternion.setFromUnitVectors(up, normal);
-      group.scale.setScalar(0.011);
+      const zoomT = Math.max(
+        0,
+        Math.min(1, (this.curLogAlt - MIN_LOG_ALT) / (MAX_LOG_ALT - MIN_LOG_ALT)),
+      );
+      group.scale.setScalar(0.0046 + Math.pow(zoomT, 1.25) * 0.011);
 
       this.globeGroup.add(group);
       this.capitalPinGroup = group;
@@ -824,7 +1019,7 @@ export class GlobeEngine {
       this.capitalPinNormal.copy(normal);
     }
 
-    this.needsRender = true;
+    this.requestRender();
   }
 
   public showDistanceArc(
@@ -833,25 +1028,36 @@ export class GlobeEngine {
     durationMs = 1500,
   ): void {
     this.clearDistanceArc();
-    const positions = buildGreatCircleArcPositions(from, to, HIGHLIGHT_BORDER_RADIUS + 0.001, 36);
+    const totalSegments = 36;
+    const positions = buildGreatCircleArcPositions(
+      from,
+      to,
+      HIGHLIGHT_BORDER_RADIUS + 0.001,
+      totalSegments,
+    );
     const geo = new LineSegmentsGeometry();
     geo.setPositions(positions);
+    geo.instanceCount = 0;
     const mat = new LineMaterial({
       color: this.colorblindMode ? 0xf0e442 : 0xfbbf24,
       linewidth: 2.8,
       transparent: true,
       opacity: 0.92,
+      depthWrite: false,
       resolution: new THREE.Vector2(this.width, this.height),
     });
     const mesh = new LineSegments2(geo, mat);
+    mesh.renderOrder = RENDER_ORDER.ACTIVE_ARC;
+    freezeStaticMatrix(mesh);
     this.globeGroup.add(mesh);
     this.activeArc = {
       mesh,
       mat,
+      totalSegments,
       startTime: performance.now(),
       duration: Math.max(400, durationMs),
     };
-    this.needsRender = true;
+    this.requestRender();
   }
 
   private clearDistanceArc(): void {
@@ -863,20 +1069,22 @@ export class GlobeEngine {
   }
 
   public setShowMicrostateDots(show: boolean): void {
+    if (this.showMicrostateDots === show) return;
     this.showMicrostateDots = show;
     this.updateMicrostateColors();
-    this.needsRender = true;
+    this.requestRender();
   }
 
   public setAutoRotate(enabled: boolean): void {
+    if (this.autoRotate === enabled) return;
     this.autoRotate = enabled;
-    if (enabled) this.needsRender = true;
+    if (enabled) this.requestRender();
   }
 
   public setShowLabels(show: boolean): void {
     if (this.showLabels === show) return;
     this.showLabels = show;
-    this.needsRender = true;
+    this.requestRender();
     if (!this.showLabels && !this.showWaterLabels && !this.capitalPin && this.labelCtx) {
       this.labelCtx.clearRect(0, 0, this.width, this.height);
     }
@@ -885,7 +1093,7 @@ export class GlobeEngine {
   public setShowWaterLabels(show: boolean): void {
     if (this.showWaterLabels === show) return;
     this.showWaterLabels = show;
-    this.needsRender = true;
+    this.requestRender();
     if (!this.showLabels && !this.showWaterLabels && !this.capitalPin && this.labelCtx) {
       this.labelCtx.clearRect(0, 0, this.width, this.height);
     }
@@ -894,7 +1102,7 @@ export class GlobeEngine {
   public setHideSpoilerWaterLabels(hide: boolean): void {
     if (this.hideSpoilerWaterLabels === hide) return;
     this.hideSpoilerWaterLabels = hide;
-    this.needsRender = true;
+    this.requestRender();
   }
 
   private syncLabelCanvasSize(): void {
@@ -904,6 +1112,24 @@ export class GlobeEngine {
     if (this.labelCtx) {
       this.labelCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
+  }
+
+  private measureCachedText(
+    ctx: CanvasRenderingContext2D,
+    font: string,
+    text: string,
+    letterSpacing = '',
+  ): number {
+    const cacheKey = letterSpacing ? `${font}|${letterSpacing}|${text}` : `${font}|${text}`;
+    let w = this.textWidthCache.get(cacheKey);
+    if (w === undefined) {
+      w = ctx.measureText(text).width;
+      if (this.textWidthCache.size > 2000) {
+        this.textWidthCache.clear();
+      }
+      this.textWidthCache.set(cacheKey, w);
+    }
+    return w;
   }
 
   private setupLabelItems(): void {
@@ -1002,8 +1228,9 @@ export class GlobeEngine {
 
     // Screen-space collision boxes: [x0, y0, x1, y1]
     const placed: [number, number, number, number][] = [];
+    let capitalPillBox: [number, number, number, number] | null = null;
 
-    // Pass 0: Active Capital City Pin Label (always crisp & legible)
+    // Pass 0: Active Capital City Pin Label (always crisp, legible, and clamped inside viewport)
     if (this.capitalPin) {
       const dot = this.capitalPinNormal.dot(this.labelCamDir);
       if (dot >= minDot) {
@@ -1011,17 +1238,20 @@ export class GlobeEngine {
         if (this.labelProjVec.z <= 1) {
           const sx = this.labelProjVec.x * halfW + halfW;
           const sy = -this.labelProjVec.y * halfH + halfH - 14;
-          if (sx >= 24 && sx <= this.width - 24 && sy >= minLabelY && sy <= this.height - 20) {
+          if (sx >= 16 && sx <= this.width - 16 && sy >= minLabelY && sy <= this.height - 20) {
             const capText = `★ ${this.capitalPin.name}`;
+            const capFont = '600 11px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
             ctx.save();
-            ctx.font = '600 11px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-            const tw = ctx.measureText(capText).width;
+            ctx.font = capFont;
+            const tw = this.measureCachedText(ctx, capFont, capText);
             const padX = 7;
             const boxH = 19;
-            const rx = sx - tw * 0.5 - padX;
-            const ry = sy - boxH * 0.5;
             const rw = tw + padX * 2;
-            placed.push([rx - 2, ry - 2, rx + rw + 2, ry + boxH + 2]);
+            const rx = Math.max(8, Math.min(this.width - rw - 8, sx - rw * 0.5));
+            const ry = sy - boxH * 0.5;
+            const textCenterX = rx + rw * 0.5;
+            capitalPillBox = [rx - 2, ry - 2, rx + rw + 2, ry + boxH + 2];
+            placed.push(capitalPillBox);
 
             ctx.fillStyle = 'rgba(7, 17, 30, 0.86)';
             ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
@@ -1034,7 +1264,7 @@ export class GlobeEngine {
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillStyle = '#fef08a';
-            ctx.fillText(capText, sx, sy + 0.5);
+            ctx.fillText(capText, textCenterX, sy + 0.5);
             ctx.restore();
           }
         }
@@ -1052,7 +1282,7 @@ export class GlobeEngine {
       if (this.labelProjVec.z > 1) return;
 
       const sx = this.labelProjVec.x * halfW + halfW;
-      const sy = -this.labelProjVec.y * halfH + halfH;
+      let sy = -this.labelProjVec.y * halfH + halfH;
 
       // Cull outside viewport margins (keep clear of top nav/prompt bar)
       if (sx < 18 || sx > this.width - 18 || sy < minLabelY || sy > this.height - 20) return;
@@ -1071,17 +1301,34 @@ export class GlobeEngine {
         ? item.label.toUpperCase()
         : item.label;
 
-      ctx.font = `${style}${weight} ${size}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
-      const textWidth = ctx.measureText(displayText).width;
-      const hasCapitalSub = isHighlighted && item.key === this.selectedKey && Boolean(item.capital);
+      const font = `${style}${weight} ${size}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.font = font;
+      const textWidth = this.measureCachedText(ctx, font, displayText);
+      const hasCapitalSub =
+        isHighlighted &&
+        item.key === this.selectedKey &&
+        Boolean(item.capital) &&
+        this.capitalPin?.key !== item.key;
       const boxH = hasCapitalSub ? size + 16 : size + 6;
       const padX = 7;
       const padY = 4;
 
       const x0 = sx - textWidth * 0.5 - padX;
       const x1 = sx + textWidth * 0.5 + padX;
-      const y0 = sy - boxH * 0.5 - padY;
-      const y1 = sy + boxH * 0.5 + padY;
+      let y0 = sy - boxH * 0.5 - padY;
+      let y1 = sy + boxH * 0.5 + padY;
+
+      // Keep highlighted country labels clear of the active capital pill
+      if (isHighlighted && capitalPillBox) {
+        const b = capitalPillBox;
+        if (x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]) {
+          const belowY = b[3] + boxH * 0.5 + padY + 2;
+          const aboveY = b[1] - boxH * 0.5 - padY - 2;
+          sy = belowY <= this.height - 20 ? belowY : Math.max(minLabelY, aboveY);
+          y0 = sy - boxH * 0.5 - padY;
+          y1 = sy + boxH * 0.5 + padY;
+        }
+      }
 
       // Skip if overlapping a higher-priority label (active selected/hovered always draws first!)
       if (!isHighlighted) {
@@ -1177,16 +1424,18 @@ export class GlobeEngine {
         const isOcean = item.tier === 'ocean';
         const fontSize = isOcean && this.width <= 640 ? 10.5 : item.fontSize;
         const lineHeight = fontSize + 4;
+        const waterFont = `italic 500 ${fontSize}px Fraunces, Georgia, serif`;
+        const tracking = isOcean ? '2.2px' : '0.4px';
 
         ctx.save();
-        ctx.font = `italic ${isOcean ? '500' : '500'} ${fontSize}px Fraunces, Georgia, serif`;
+        ctx.font = waterFont;
         if ('letterSpacing' in ctxWithTracking) {
-          ctxWithTracking.letterSpacing = isOcean ? '2.2px' : '0.4px';
+          ctxWithTracking.letterSpacing = tracking;
         }
 
         let maxLineW = 0;
         for (const line of item.lines) {
-          const w = ctx.measureText(line).width;
+          const w = this.measureCachedText(ctx, waterFont, line, tracking);
           if (w > maxLineW) maxLineW = w;
         }
         const totalH = item.lines.length * lineHeight;
@@ -1239,28 +1488,89 @@ export class GlobeEngine {
   }
 
   public setCountryStates(states: Map<string, CountryState>): void {
-    this.countryStates = new Map(states);
-    this.targetKey = null;
-    this.selectedKey = null;
+    const prevStates = this.countryStates;
+    const prevTargetKey = this.targetKey;
+    const prevSelectedKey = this.selectedKey;
 
-    for (const [key, st] of this.countryStates.entries()) {
-      if (st === 'target') this.targetKey = key;
-      if (st === 'selected') this.selectedKey = key;
+    const nextStates = new Map(states);
+    let nextTargetKey: string | null = null;
+    let nextSelectedKey: string | null = null;
+    const changedKeys: string[] = [];
+
+    for (const [key, st] of nextStates.entries()) {
+      if (st === 'target') nextTargetKey = key;
+      if (st === 'selected') nextSelectedKey = key;
+      const prevSt = prevStates.get(key) ?? 'default';
+      if (prevSt !== st) {
+        changedKeys.push(key);
+      }
     }
 
-    this.recolorAllCountries();
-    this.updateTargetOutline();
-    this.updateMicrostateColors();
-    this.needsRender = true;
+    for (const [key, prevSt] of prevStates.entries()) {
+      if (!nextStates.has(key) && prevSt !== 'default') {
+        changedKeys.push(key);
+      }
+    }
+
+    const activeChanged =
+      nextTargetKey !== prevTargetKey || nextSelectedKey !== prevSelectedKey;
+
+    if (changedKeys.length === 0 && !activeChanged) {
+      return;
+    }
+
+    this.countryStates = nextStates;
+    this.targetKey = nextTargetKey;
+    this.selectedKey = nextSelectedKey;
+
+    if (changedKeys.length > 0) {
+      const pal = this.getPalette();
+      const now = performance.now();
+      for (let i = 0; i < changedKeys.length; i++) {
+        this.applyFeatureColor(changedKeys[i], pal, now);
+      }
+      (this.landGeometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    if (activeChanged) {
+      this.updateTargetOutline();
+      // Keep hover outline in sync so it never Z-fights with target/selected outline
+      this.updateHoverOutline();
+    }
+
+    let microChanged = activeChanged;
+    if (!microChanged) {
+      for (let i = 0; i < changedKeys.length; i++) {
+        if (this.microstateIndexByKey.has(changedKeys[i])) {
+          microChanged = true;
+          break;
+        }
+      }
+    }
+    if (microChanged) {
+      this.updateMicrostateColors();
+    }
+
+    this.requestRender();
   }
 
   public flashWrongCountry(key: string, durationMs = 750): void {
-    const until = performance.now() + durationMs;
+    const now = performance.now();
+    const until = now + durationMs;
     this.wrongFlashes = this.wrongFlashes.filter((f) => f.key !== key);
     this.wrongFlashes.push({ key, until });
-    this.applyFeatureColor(key);
-    this.landGeometry.attributes.color.needsUpdate = true;
-    this.needsRender = true;
+    this.applyFeatureColor(key, this.getPalette(), now);
+    (this.landGeometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    this.requestRender();
+
+    // Wake the zero-CPU idle loop right when the flash expires
+    const timerId = window.setTimeout(() => {
+      this.flashTimers.delete(timerId);
+      if (!this.disposed) {
+        this.requestRender();
+      }
+    }, Math.max(16, durationMs + 16));
+    this.flashTimers.add(timerId);
   }
 
   public flyToCountry(countryId: string, durationMs = 780, zoomMultiplier = 1): void {
@@ -1332,9 +1642,10 @@ export class GlobeEngine {
   public flyTo(lon: number, lat: number, distance = this.camDist, durationMs = 750): void {
     this.velLonPerSec = 0;
     this.velLatPerSec = 0;
+    const wrappedLon = wrapLon(lon);
     const clampedLat = Math.max(-MAX_LAT, Math.min(MAX_LAT, lat));
     const clampedDist = Math.max(MIN_DISTANCE, Math.min(MAX_DISTANCE, distance));
-    this.targetLon = lon;
+    this.targetLon = wrappedLon;
     this.targetLat = clampedLat;
     this.targetLogAlt = Math.log(Math.max(MIN_ALTITUDE, clampedDist - 1.0));
     this.flyAnim = {
@@ -1343,11 +1654,11 @@ export class GlobeEngine {
       fromLon: this.camLon,
       fromLat: this.camLat,
       fromDist: this.camDist,
-      toLon: lon,
+      toLon: wrappedLon,
       toLat: clampedLat,
       toDist: clampedDist,
     };
-    this.needsRender = true;
+    this.requestRender();
   }
 
   public zoomBy(deltaFactor: number): void {
@@ -1355,19 +1666,23 @@ export class GlobeEngine {
     // Apply factor cleanly in altitude space so zooming in/out feels consistent at every depth
     const nextLogAlt = this.targetLogAlt + Math.log(deltaFactor);
     this.targetLogAlt = Math.max(MIN_LOG_ALT, Math.min(MAX_LOG_ALT, nextLogAlt));
-    this.needsRender = true;
+    this.requestRender();
   }
 
   public resetView(): void {
     this.flyTo(15, 22, DEFAULT_DISTANCE, 700);
   }
 
-  private getEffectiveColorHex(gf: GlobeFeature): number {
-    const pal = this.getPalette();
-    const now = performance.now();
-
-    if (this.wrongFlashes.some((f) => f.key === gf.key && f.until > now)) {
-      return pal.wrong;
+  private getEffectiveColorHex(
+    gf: GlobeFeature,
+    pal: GlobeThemePalette,
+    now: number,
+  ): number {
+    for (let i = 0; i < this.wrongFlashes.length; i++) {
+      const f = this.wrongFlashes[i];
+      if (f.key === gf.key && f.until > now) {
+        return pal.wrong;
+      }
     }
 
     const state = this.countryStates.get(gf.key) ?? 'default';
@@ -1393,12 +1708,16 @@ export class GlobeEngine {
     return pal.landBase[shadeIdx];
   }
 
-  private applyFeatureColor(key: string): void {
+  private applyFeatureColor(
+    key: string,
+    pal = this.getPalette(),
+    now = performance.now(),
+  ): void {
     const gf = this.dataset.featureByKey.get(key);
     const range = this.landRanges.get(key);
     if (!gf || !range) return;
 
-    const hex = this.getEffectiveColorHex(gf);
+    const hex = this.getEffectiveColorHex(gf, pal, now);
     this.tmpColor.setHex(hex);
     const attr = this.landGeometry.attributes.color as THREE.BufferAttribute;
     const arr = attr.array as Float32Array;
@@ -1413,8 +1732,10 @@ export class GlobeEngine {
   }
 
   private recolorAllCountries(): void {
-    for (const gf of this.dataset.features) {
-      this.applyFeatureColor(gf.key);
+    const pal = this.getPalette();
+    const now = performance.now();
+    for (let i = 0; i < this.dataset.features.length; i++) {
+      this.applyFeatureColor(this.dataset.features[i].key, pal, now);
     }
     (this.landGeometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
   }
@@ -1445,6 +1766,8 @@ export class GlobeEngine {
     const geo = new LineSegmentsGeometry();
     geo.setPositions(positions);
     this.hoverOutline = new LineSegments2(geo, this.hoverOutlineMat);
+    this.hoverOutline.renderOrder = RENDER_ORDER.HOVER_OUTLINE;
+    freezeStaticMatrix(this.hoverOutline);
     this.globeGroup.add(this.hoverOutline);
   }
 
@@ -1473,61 +1796,96 @@ export class GlobeEngine {
       const geo = new LineSegmentsGeometry();
       geo.setPositions(positions);
       this.targetOutline = new LineSegments2(geo, this.targetOutlineMat);
+      this.targetOutline.renderOrder = RENDER_ORDER.TARGET_OUTLINE;
+      freezeStaticMatrix(this.targetOutline);
       this.globeGroup.add(this.targetOutline);
     }
   }
 
   private updateMicrostateColors(): void {
     const pal = this.getPalette();
-    for (const [key, entry] of this.microstateRings.entries()) {
+    const count = this.microstateKeys.length;
+    for (let i = 0; i < count; i++) {
+      const key = this.microstateKeys[i];
       const state = this.countryStates.get(key) ?? 'default';
       const isHovered = this.hoveredKey === key;
 
+      let hex = pal.microRing;
+      let visible = this.showMicrostateDots;
+
       if (state === 'target') {
-        entry.mat.color.setHex(pal.microRingTarget);
-        entry.mat.opacity = 0.98;
-        entry.mesh.visible = true;
+        hex = pal.microRingTarget;
+        visible = true;
       } else if (state === 'correct') {
-        entry.mat.color.setHex(pal.correct);
-        entry.mat.opacity = 0.95;
-        entry.mesh.visible = true;
+        hex = pal.correct;
+        visible = true;
       } else if (state === 'correct2') {
-        entry.mat.color.setHex(pal.correct2);
-        entry.mat.opacity = 0.95;
-        entry.mesh.visible = true;
+        hex = pal.correct2;
+        visible = true;
       } else if (state === 'correct3') {
-        entry.mat.color.setHex(pal.correct3);
-        entry.mat.opacity = 0.95;
-        entry.mesh.visible = true;
+        hex = pal.correct3;
+        visible = true;
       } else if (state === 'familiar') {
-        entry.mat.color.setHex(pal.familiar);
-        entry.mat.opacity = 0.95;
-        entry.mesh.visible = true;
+        hex = pal.familiar;
+        visible = true;
       } else if (state === 'missed') {
-        entry.mat.color.setHex(pal.missed);
-        entry.mat.opacity = 0.95;
-        entry.mesh.visible = true;
+        hex = pal.missed;
+        visible = true;
       } else if (state === 'selected') {
-        entry.mat.color.setHex(pal.selected);
-        entry.mat.opacity = 0.95;
-        entry.mesh.visible = true;
+        hex = pal.selected;
+        visible = true;
       } else if (state === 'dimmed') {
-        entry.mesh.visible = false;
+        visible = false;
       } else if (isHovered) {
-        entry.mat.color.setHex(pal.highlightHover);
-        entry.mat.opacity = 0.95;
-        entry.mesh.visible = true;
-      } else {
-        entry.mat.color.setHex(pal.microRing);
-        entry.mat.opacity = 0.58;
-        entry.mesh.visible = this.showMicrostateDots;
+        hex = pal.highlightHover;
+        visible = true;
       }
+
+      this.microstateVisible[i] = visible;
+      this.tmpColor.setHex(hex);
+      this.microstateInstancedMesh.setColorAt(i, this.tmpColor);
     }
+
+    if (this.microstateInstancedMesh.instanceColor) {
+      this.microstateInstancedMesh.instanceColor.needsUpdate = true;
+    }
+    this.microstateTransformsDirty = true;
+  }
+
+  private syncMicrostateTransforms(zoomT: number): void {
+    if (!this.microstateTransformsDirty && Math.abs(zoomT - this.lastMicroZoomT) <= 0.001) {
+      return;
+    }
+    this.lastMicroZoomT = zoomT;
+    this.microstateTransformsDirty = false;
+
+    const ringScale = 0.0032 + Math.pow(zoomT, 1.35) * 0.0115;
+    const count = this.microstateKeys.length;
+    for (let i = 0; i < count; i++) {
+      if (!this.microstateVisible[i]) {
+        this.tmpScale.setScalar(0);
+      } else {
+        const key = this.microstateKeys[i];
+        const isActive =
+          key === this.targetKey || key === this.hoveredKey || key === this.selectedKey;
+        this.tmpScale.setScalar(isActive ? ringScale * 1.4 : ringScale);
+      }
+      this.tmpMatrix.compose(this.microstateBasePos[i], this.microstateBaseQuat[i], this.tmpScale);
+      this.microstateInstancedMesh.setMatrixAt(i, this.tmpMatrix);
+    }
+    this.microstateInstancedMesh.instanceMatrix.needsUpdate = true;
   }
 
   private updateCameraPosition(): void {
     lonLatToVec3(this.camLon, this.camLat, this.camDist, this.camera.position);
     this.camera.lookAt(0, 0, 0);
+
+    // Dynamically adapt camera.near to maximize depth-buffer precision at every zoom depth
+    const desiredNear = Math.max(0.03, (this.camDist - 1.0) * 0.2);
+    if (Math.abs(this.camera.near - desiredNear) > 0.005) {
+      this.camera.near = desiredNear;
+      this.camera.updateProjectionMatrix();
+    }
 
     // Dynamically tune border thickness and microstate ring scale smoothly in log-altitude space
     const zoomT = Math.max(
@@ -1537,11 +1895,7 @@ export class GlobeEngine {
     this.internalBorderMat.linewidth = 2.2 - zoomT * 0.85;
     this.coastBorderMat.linewidth = 1.7 - zoomT * 0.55;
 
-    const ringScale = 0.0032 + Math.pow(zoomT, 1.35) * 0.0115;
-    for (const [key, entry] of this.microstateRings.entries()) {
-      const isActive = key === this.targetKey || key === this.hoveredKey || key === this.selectedKey;
-      entry.mesh.scale.setScalar(isActive ? ringScale * 1.4 : ringScale);
-    }
+    this.syncMicrostateTransforms(zoomT);
 
     if (this.capitalPinGroup) {
       const pinScale = 0.0046 + Math.pow(zoomT, 1.25) * 0.011;
@@ -1555,6 +1909,16 @@ export class GlobeEngine {
     isTouch = false,
   ): GlobeFeature | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return null;
+    }
+
     this.pickNdc.set(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1,
@@ -1578,13 +1942,15 @@ export class GlobeEngine {
       const prevKey = this.hoveredKey;
       this.hoveredKey = nextKey;
 
-      if (prevKey) this.applyFeatureColor(prevKey);
-      if (nextKey) this.applyFeatureColor(nextKey);
+      const pal = this.getPalette();
+      const now = performance.now();
+      if (prevKey) this.applyFeatureColor(prevKey, pal, now);
+      if (nextKey) this.applyFeatureColor(nextKey, pal, now);
       (this.landGeometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
 
       this.updateHoverOutline();
       this.updateMicrostateColors();
-      this.needsRender = true;
+      this.requestRender();
       this.renderer.domElement.style.cursor =
         feature && (feature.countryId || feature.territoryInfo)
           ? 'pointer'
@@ -1606,26 +1972,71 @@ export class GlobeEngine {
     dom.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
-    window.addEventListener('pointercancel', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerCancel);
+    window.addEventListener('blur', this.onWindowBlur);
     dom.addEventListener('pointerleave', this.onPointerLeave);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
+    dom.addEventListener('webglcontextlost', this.onContextLost, false);
+    dom.addEventListener('webglcontextrestored', this.onContextRestored, false);
   }
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    this.pendingHoverPick = false;
+    this.isLoopActive = false;
+    if (this.animFrameId !== 0) {
+      cancelAnimationFrame(this.animFrameId);
+      this.animFrameId = 0;
+    }
+  };
+
+  private onContextRestored = (): void => {
+    this.contextLost = false;
+    this.lastFrameTime = performance.now();
+    this.requestRender();
+  };
+
+  private onWindowBlur = (): void => {
+    this.activePointers.clear();
+    this.isDragging = false;
+    this.dragMoved = false;
+    this.pendingHoverPick = false;
+    this.velLonPerSec = 0;
+    this.velLatPerSec = 0;
+    this.renderer.domElement.style.cursor = 'grab';
+    if (this.hoveredKey !== null) {
+      this.setHoveredFeature(null, this.lastHoverClientX, this.lastHoverClientY);
+    }
+  };
 
   private onPointerDown = (e: PointerEvent): void => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
+    // Two-finger pinch start
     if (this.activePointers.size === 2) {
       const pts = [...this.activePointers.values()];
       this.pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       this.pinchStartCamDist = 1.0 + Math.exp(this.targetLogAlt);
       this.isDragging = false;
+      this.dragMoved = true;
       this.flyAnim = null;
+      this.velLonPerSec = 0;
+      this.velLatPerSec = 0;
+      return;
+    }
+
+    // Guard 3+ pointers so extra fingers never reset dragMoved or jump the camera
+    if (this.activePointers.size > 2) {
+      this.isDragging = false;
+      this.dragMoved = true;
       return;
     }
 
     this.isDragging = true;
     this.dragMoved = false;
+    this.pendingHoverPick = false;
     this.flyAnim = null;
     this.velLonPerSec = 0;
     this.velLatPerSec = 0;
@@ -1647,6 +2058,11 @@ export class GlobeEngine {
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
+    // Ignore 3+ simultaneous touch points to avoid camera jumps
+    if (this.activePointers.size > 2) {
+      return;
+    }
+
     // Two-finger pinch zoom (smooth in log-altitude space)
     if (this.activePointers.size === 2) {
       const pts = [...this.activePointers.values()];
@@ -1655,13 +2071,13 @@ export class GlobeEngine {
         const startAlt = Math.max(MIN_ALTITUDE, this.pinchStartCamDist - 1.0);
         const nextAlt = startAlt * (this.pinchStartDist / curDist);
         this.targetLogAlt = Math.max(MIN_LOG_ALT, Math.min(MAX_LOG_ALT, Math.log(nextAlt)));
-        this.needsRender = true;
+        this.requestRender();
       }
       return;
     }
 
     if (this.isDragging) {
-      this.needsRender = true;
+      this.requestRender();
       const now = performance.now();
       const eventDt = Math.max(0.004, Math.min(0.05, (now - this.lastDragMoveTime) / 1000));
       this.lastDragMoveTime = now;
@@ -1686,7 +2102,7 @@ export class GlobeEngine {
       const dLon = (-dx * degPerPx) / cosLat;
       const dLat = dy * degPerPx;
 
-      this.targetLon = ((this.targetLon + dLon + 540) % 360) - 180;
+      this.targetLon = wrapLon(this.targetLon + dLon);
       this.targetLat = Math.max(-MAX_LAT, Math.min(MAX_LAT, this.targetLat + dLat));
 
       // Smoothly track release velocity in deg/sec (frame-rate independent!)
@@ -1700,30 +2116,54 @@ export class GlobeEngine {
     // Skip hover raycasting for touch pointers so tooltips don't stick after tapping
     if (e.pointerType === 'touch') return;
 
-    // Hover picking when pointer is over the canvas
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    if (
-      e.clientX >= rect.left &&
-      e.clientX <= rect.right &&
-      e.clientY >= rect.top &&
-      e.clientY <= rect.bottom
-    ) {
-      const hit = this.pickAtClientCoords(e.clientX, e.clientY, false);
-      this.setHoveredFeature(hit, e.clientX, e.clientY);
+    // Never pick through overlays, modals, or HUD controls sitting above the WebGL canvas
+    if (this.activePointers.size === 0) {
+      if (e.target !== this.renderer.domElement) {
+        this.pendingHoverPick = false;
+        if (this.hoveredKey !== null) {
+          this.setHoveredFeature(null, e.clientX, e.clientY);
+        }
+        return;
+      }
+
+      // Coalesce high-polling-rate mousemove hover picks to once per animation frame
+      this.pendingHoverX = e.clientX;
+      this.pendingHoverY = e.clientY;
+      this.pendingHoverPick = true;
+      this.scheduleNextFrame();
     }
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    this.activePointers.delete(e.pointerId);
+    const wasTracked = this.activePointers.delete(e.pointerId);
+    if (!wasTracked && !this.isDragging) return;
 
-    // If transitioning from 2-finger pinch down to 1 finger, sync coords cleanly without jumping
+    // Transitioning 3+ -> 2 fingers: re-anchor pinch smoothly without jumping
+    if (this.activePointers.size === 2) {
+      const pts = [...this.activePointers.values()];
+      this.pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      this.pinchStartCamDist = 1.0 + Math.exp(this.targetLogAlt);
+      this.isDragging = false;
+      this.dragMoved = true;
+      return;
+    }
+
+    // Transitioning 2 -> 1 finger: restore panning seamlessly with synced targets
     if (this.activePointers.size === 1) {
       const remaining = [...this.activePointers.values()][0];
       this.lastPointerX = remaining.x;
       this.lastPointerY = remaining.y;
+      this.targetLon = this.camLon;
+      this.targetLat = this.camLat;
+      this.velLonPerSec = 0;
+      this.velLatPerSec = 0;
+      this.lastDragMoveTime = performance.now();
+      this.isDragging = true;
       this.dragMoved = true;
       return;
     }
+
+    if (this.activePointers.size > 2) return;
 
     if (!this.isDragging) return;
     this.isDragging = false;
@@ -1738,6 +2178,9 @@ export class GlobeEngine {
       const altFactor = Math.min(1, Math.max(0.35, (this.camDist - 1.0) / 1.0));
       this.velLonPerSec *= 0.72 * altFactor;
       this.velLatPerSec *= 0.72 * altFactor;
+      if (Math.abs(this.velLonPerSec) > 0.08 || Math.abs(this.velLatPerSec) > 0.08) {
+        this.scheduleNextFrame();
+      }
     }
 
     if (!this.dragMoved) {
@@ -1748,8 +2191,44 @@ export class GlobeEngine {
     }
   };
 
+  private onPointerCancel = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+
+    if (this.activePointers.size === 2) {
+      const pts = [...this.activePointers.values()];
+      this.pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      this.pinchStartCamDist = 1.0 + Math.exp(this.targetLogAlt);
+      this.isDragging = false;
+      this.dragMoved = true;
+      return;
+    }
+
+    if (this.activePointers.size === 1) {
+      const remaining = [...this.activePointers.values()][0];
+      this.lastPointerX = remaining.x;
+      this.lastPointerY = remaining.y;
+      this.targetLon = this.camLon;
+      this.targetLat = this.camLat;
+      this.velLonPerSec = 0;
+      this.velLatPerSec = 0;
+      this.lastDragMoveTime = performance.now();
+      this.isDragging = true;
+      this.dragMoved = true;
+      return;
+    }
+
+    if (this.activePointers.size === 0) {
+      this.isDragging = false;
+      this.dragMoved = true;
+      this.velLonPerSec = 0;
+      this.velLatPerSec = 0;
+      this.renderer.domElement.style.cursor = this.hoveredKey ? 'pointer' : 'grab';
+    }
+  };
+
   private onPointerLeave = (): void => {
-    if (!this.isDragging) {
+    this.pendingHoverPick = false;
+    if (!this.isDragging && this.hoveredKey !== null) {
       this.setHoveredFeature(null, this.lastHoverClientX, this.lastHoverClientY);
     }
   };
@@ -1770,12 +2249,13 @@ export class GlobeEngine {
     const scale = e.ctrlKey ? 0.0085 : 0.0017;
     const logStep = Math.max(-0.24, Math.min(0.24, deltaPx * scale));
     this.targetLogAlt = Math.max(MIN_LOG_ALT, Math.min(MAX_LOG_ALT, this.targetLogAlt + logStep));
-    this.needsRender = true;
+    this.requestRender();
   };
 
   private applyCameraProjection(): void {
     this.camera.fov = computeAdaptiveFov(this.width, this.height);
     this.camera.aspect = this.width / this.height;
+    this.camera.near = Math.max(0.03, (this.camDist - 1.0) * 0.2);
     const offsetY = computeVerticalOffsetPx(this.width, this.height);
     if (offsetY > 0) {
       // Negative view offset Y shifts the optical center downward on screen
@@ -1792,6 +2272,7 @@ export class GlobeEngine {
     this.height = Math.max(1, this.container.clientHeight);
 
     this.applyCameraProjection();
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(this.width, this.height);
     this.syncLabelCanvasSize();
 
@@ -1802,30 +2283,55 @@ export class GlobeEngine {
     if (this.activeArc) {
       this.activeArc.mat.resolution.set(this.width, this.height);
     }
-    this.needsRender = true;
+    this.requestRender();
   }
 
   private animate = (): void => {
-    if (this.disposed) return;
-    this.animFrameId = requestAnimationFrame(this.animate);
+    this.animFrameId = 0;
+    if (this.disposed || this.contextLost) {
+      this.isLoopActive = false;
+      return;
+    }
+
+    // Process coalesced hover picking at most once per animation frame
+    if (this.pendingHoverPick) {
+      this.pendingHoverPick = false;
+      if (!this.isDragging && this.activePointers.size === 0) {
+        const hit = this.pickAtClientCoords(this.pendingHoverX, this.pendingHoverY, false);
+        this.setHoveredFeature(hit, this.pendingHoverX, this.pendingHoverY);
+      }
+    }
 
     const now = performance.now();
-    const dt = Math.min(0.05, (now - this.lastFrameTime) / 1000);
+    const dt = Math.min(0.05, Math.max(0, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
 
     // Skip all WebGL & 2D label canvas work when completely idle (saves GPU & battery)
     if (!this.needsRender && !this.hasActiveMotion()) {
+      this.isLoopActive = false;
       return;
     }
 
-    // Update / expire animated wrong-guess great-circle arc
+    this.isLoopActive = true;
+
+    // Update / expire animated wrong-guess great-circle arc (smooth draw-on + graceful fade-out)
     if (this.activeArc) {
       const arcT = (now - this.activeArc.startTime) / this.activeArc.duration;
       if (arcT >= 1) {
         this.clearDistanceArc();
         this.needsRender = true;
       } else {
-        this.activeArc.mat.opacity = Math.max(0, 0.92 * (1 - Math.pow(arcT, 2.2)));
+        const drawT = Math.min(1, arcT / 0.28);
+        const visibleSegs = Math.max(
+          1,
+          Math.min(
+            this.activeArc.totalSegments,
+            Math.ceil(easeOutCubic(drawT) * this.activeArc.totalSegments),
+          ),
+        );
+        this.activeArc.mesh.geometry.instanceCount = visibleSegs;
+        const fadeT = Math.max(0, (arcT - 0.35) / 0.65);
+        this.activeArc.mat.opacity = Math.max(0, 0.92 * (1 - Math.pow(fadeT, 1.8)));
         this.needsRender = true;
       }
     }
@@ -1834,9 +2340,11 @@ export class GlobeEngine {
     if (this.wrongFlashes.length > 0) {
       let dirty = false;
       const remaining: WrongFlash[] = [];
-      for (const flash of this.wrongFlashes) {
+      const pal = this.getPalette();
+      for (let i = 0; i < this.wrongFlashes.length; i++) {
+        const flash = this.wrongFlashes[i];
         if (flash.until <= now) {
-          this.applyFeatureColor(flash.key);
+          this.applyFeatureColor(flash.key, pal, now);
           dirty = true;
         } else {
           remaining.push(flash);
@@ -1849,21 +2357,27 @@ export class GlobeEngine {
       }
     }
 
-    // Handle smooth fly-to camera animation
+    // Handle smooth fly-to camera animation (easeInOutCubic + subtle mid-flight altitude arc)
     if (this.flyAnim) {
       const elapsed = now - this.flyAnim.startTime;
       const t = Math.min(1, elapsed / this.flyAnim.duration);
-      const e = easeOutCubic(t);
+      const e = easeInOutCubic(t);
       const dLon = normalizeLonDelta(this.flyAnim.fromLon, this.flyAnim.toLon);
-      this.camLon = ((this.flyAnim.fromLon + dLon * e + 540) % 360) - 180;
-      this.camLat = this.flyAnim.fromLat + (this.flyAnim.toLat - this.flyAnim.fromLat) * e;
+      const dLat = this.flyAnim.toLat - this.flyAnim.fromLat;
+      this.camLon = wrapLon(this.flyAnim.fromLon + dLon * e);
+      this.camLat = this.flyAnim.fromLat + dLat * e;
       this.targetLon = this.camLon;
       this.targetLat = this.camLat;
 
-      // Interpolate altitude in log space during fly-to for silky visual zoom progression
+      // Interpolate altitude in log space with a subtle mid-flight altitude arc on longer hops
       const fromLog = Math.log(Math.max(MIN_ALTITUDE, this.flyAnim.fromDist - 1.0));
       const toLog = Math.log(Math.max(MIN_ALTITUDE, this.flyAnim.toDist - 1.0));
-      this.curLogAlt = fromLog + (toLog - fromLog) * e;
+      const angDeg = Math.hypot(dLon, dLat);
+      const arcLift =
+        angDeg > 18
+          ? Math.min(0.38, ((angDeg - 18) / 145) * 0.38) * Math.sin(t * Math.PI)
+          : 0;
+      this.curLogAlt = Math.min(MAX_LOG_ALT, fromLog + (toLog - fromLog) * e + arcLift);
       this.targetLogAlt = this.curLogAlt;
       this.camDist = 1.0 + Math.exp(this.curLogAlt);
 
@@ -1875,22 +2389,31 @@ export class GlobeEngine {
       if (this.isDragging) {
         const dragAlpha = 1 - Math.exp(-28 * dt);
         const dLon = normalizeLonDelta(this.camLon, this.targetLon);
-        this.camLon = ((this.camLon + dLon * dragAlpha + 540) % 360) - 180;
+        this.camLon = wrapLon(this.camLon + dLon * dragAlpha);
         this.camLat += (this.targetLat - this.camLat) * dragAlpha;
       } else {
         if (Math.abs(this.velLonPerSec) > 0.08 || Math.abs(this.velLatPerSec) > 0.08) {
-          this.targetLon = ((this.targetLon + this.velLonPerSec * dt + 540) % 360) - 180;
-          this.targetLat = Math.max(-MAX_LAT, Math.min(MAX_LAT, this.targetLat + this.velLatPerSec * dt));
+          this.targetLon = wrapLon(this.targetLon + this.velLonPerSec * dt);
+          const nextLat = this.targetLat + this.velLatPerSec * dt;
+          if (nextLat >= MAX_LAT) {
+            this.targetLat = MAX_LAT;
+            if (this.velLatPerSec > 0) this.velLatPerSec = 0;
+          } else if (nextLat <= -MAX_LAT) {
+            this.targetLat = -MAX_LAT;
+            if (this.velLatPerSec < 0) this.velLatPerSec = 0;
+          } else {
+            this.targetLat = nextLat;
+          }
           const decay = Math.exp(-6.5 * dt);
           this.velLonPerSec *= decay;
           this.velLatPerSec *= decay;
         } else if (this.autoRotate) {
-          this.targetLon = ((this.targetLon + dt * 4.5 + 540) % 360) - 180;
+          this.targetLon = wrapLon(this.targetLon + dt * 4.5);
         }
 
         const settleAlpha = 1 - Math.exp(-18 * dt);
         const dLon = normalizeLonDelta(this.camLon, this.targetLon);
-        this.camLon = ((this.camLon + dLon * settleAlpha + 540) % 360) - 180;
+        this.camLon = wrapLon(this.camLon + dLon * settleAlpha);
         this.camLat += (this.targetLat - this.camLat) * settleAlpha;
       }
 
@@ -1909,11 +2432,27 @@ export class GlobeEngine {
     this.renderLabels();
     this.renderFrameCount += 1;
     this.needsRender = false;
+
+    // Sleep at 0% CPU when completely idle; only schedule next rAF while motion or work remains
+    if (this.needsRender || this.hasActiveMotion() || this.pendingHoverPick) {
+      this.scheduleNextFrame();
+    } else {
+      this.isLoopActive = false;
+    }
   };
 
   public dispose(): void {
     this.disposed = true;
-    cancelAnimationFrame(this.animFrameId);
+    this.isLoopActive = false;
+    if (this.animFrameId !== 0) {
+      cancelAnimationFrame(this.animFrameId);
+      this.animFrameId = 0;
+    }
+    for (const timerId of this.flashTimers) {
+      window.clearTimeout(timerId);
+    }
+    this.flashTimers.clear();
+
     this.resizeObserver.disconnect();
     this.clearDistanceArc();
     this.setCapitalPin(null);
@@ -1922,11 +2461,14 @@ export class GlobeEngine {
     dom.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
-    window.removeEventListener('pointercancel', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerCancel);
+    window.removeEventListener('blur', this.onWindowBlur);
     dom.removeEventListener('pointerleave', this.onPointerLeave);
     dom.removeEventListener('wheel', this.onWheel);
+    dom.removeEventListener('webglcontextlost', this.onContextLost, false);
+    dom.removeEventListener('webglcontextrestored', this.onContextRestored, false);
 
-    // Explicitly free all GPU geometries and materials to prevent WebGL leaks
+    // Explicitly free all GPU geometries, materials, and textures to prevent WebGL leaks
     const disposedGeos = new Set<THREE.BufferGeometry>();
     const disposedMats = new Set<THREE.Material>();
     this.scene.traverse((obj) => {
@@ -1949,6 +2491,11 @@ export class GlobeEngine {
     });
     this.hoverOutlineMat.dispose();
     this.targetOutlineMat.dispose();
+    if (this.starTexture) {
+      this.starTexture.dispose();
+      this.starTexture = null;
+    }
+    this.textWidthCache.clear();
 
     this.renderer.dispose();
     if (dom.parentNode === this.container) {

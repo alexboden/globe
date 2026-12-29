@@ -62,8 +62,9 @@ export interface WorldGeoDataset {
 function createCirclePolygon(lon: number, lat: number, radiusDeg: number, steps = 20): Feature<Polygon> {
   const ring: Position[] = [];
   const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  // Clockwise winding so d3-geo treats the small island interior (not its complement!) as inside
   for (let i = 0; i <= steps; i++) {
-    const angle = (i / steps) * Math.PI * 2;
+    const angle = -(i / steps) * Math.PI * 2;
     const dLat = Math.sin(angle) * radiusDeg;
     const dLon = (Math.cos(angle) * radiusDeg) / cosLat;
     ring.push([lon + dLon, lat + dLat]);
@@ -83,13 +84,16 @@ function computePolygonBBox(rings: Position[][]): BBox {
   let minLat = Infinity;
   let maxLon = -Infinity;
   let maxLat = -Infinity;
-  const outer = rings[0];
-  for (let i = 0; i < outer.length; i++) {
-    const [lon, lat] = outer[i];
-    if (lon < minLon) minLon = lon;
-    if (lon > maxLon) maxLon = lon;
-    if (lat < minLat) minLat = lat;
-    if (lat > maxLat) maxLat = lat;
+  // Scan all rings so Antarctica's south-polar outer ring (-90°) still captures its coastline ring
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r];
+    for (let i = 0; i < ring.length; i++) {
+      const [lon, lat] = ring[i];
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+    }
   }
   return { minLon, minLat, maxLon, maxLat };
 }
@@ -329,53 +333,271 @@ export function getWorldGeoDataset(): WorldGeoDataset {
     coastlines: [...coastMesh.coordinates, ...extraCoastlines],
   };
 
+  // Pre-warm the spatial picking index during dataset build (< 1ms)
+  getPickSpatialIndex(cachedDataset);
+
   return cachedDataset;
 }
 
-function pointInBBox(lon: number, lat: number, box: BBox, pad = 0.05): boolean {
-  return (
-    lat >= box.minLat - pad &&
-    lat <= box.maxLat + pad &&
-    lon >= box.minLon - pad &&
-    lon <= box.maxLon + pad
-  );
+const DEG2RAD = Math.PI / 180;
+const GRID_COLS = 72; // 5° longitude cells
+const GRID_ROWS = 36; // 5° latitude cells
+const BBOX_PAD = 0.05;
+
+interface PolyPickEntry {
+  gf: GlobeFeature;
+  bbox: BBox;
+  poly: Polygon;
+  /** Unwrapped planar rings for non-polar polygons (handles antimeridian seamlessly without trig) */
+  unwrappedRings: Position[][] | null;
+  unwrappedMinLon: number;
+  unwrappedMaxLon: number;
+}
+
+interface MicrostatePickEntry {
+  gf: GlobeFeature;
+  lat: number;
+  ux: number;
+  uy: number;
+  uz: number;
+  isTiny: boolean;
+}
+
+interface PickSpatialIndex {
+  cells: (PolyPickEntry[] | null)[];
+  microstates: MicrostatePickEntry[];
+}
+
+const pickIndexCache = new WeakMap<WorldGeoDataset, PickSpatialIndex>();
+
+function isPolarPolygon(rings: Position[][]): boolean {
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r];
+    for (let i = 0; i < ring.length; i++) {
+      const lat = ring[i][1];
+      if (lat < -88 || lat > 88) return true;
+    }
+  }
+  return false;
 }
 
 /**
- * Exact spherical point-in-polygon picking with microstate proximity forgiveness.
+ * Continuously unwrap a non-polar polygon's rings in longitude so antimeridian-crossing polygons
+ * (Russia, Fiji, Aleutians) occupy only their true longitude span and support fast planar ray-casting.
+ */
+function unwrapPolygonForPicking(rings: Position[][]): {
+  unwrappedRings: Position[][];
+  minLon: number;
+  maxLon: number;
+  intervals: [number, number][];
+} | null {
+  const outer = rings[0];
+  if (!outer || outer.length < 3) return null;
+
+  const unwrapSingle = (ring: Position[], anchorLon?: number): Position[] => {
+    const out: Position[] = new Array(ring.length);
+    let firstLon = ring[0][0];
+    if (anchorLon !== undefined) {
+      while (firstLon - anchorLon > 180) firstLon -= 360;
+      while (firstLon - anchorLon < -180) firstLon += 360;
+    }
+    out[0] = [firstLon, ring[0][1]];
+    let prevLon = firstLon;
+    for (let i = 1; i < ring.length; i++) {
+      let lon = ring[i][0];
+      while (lon - prevLon > 180) lon -= 360;
+      while (lon - prevLon < -180) lon += 360;
+      out[i] = [lon, ring[i][1]];
+      prevLon = lon;
+    }
+    return out;
+  };
+
+  const outerU = unwrapSingle(outer);
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let meanU = 0;
+  for (let i = 0; i < outerU.length; i++) {
+    const lon = outerU[i][0];
+    if (lon < minU) minU = lon;
+    if (lon > maxU) maxU = lon;
+    meanU += lon;
+  }
+  meanU /= outerU.length;
+
+  // If a polygon wraps almost 360°, fall back to spherical geoContains
+  if (maxU - minU >= 350) return null;
+
+  // Normalize shift so minU lies in [-180, 180)
+  let shift = 0;
+  while (minU + shift < -180) shift += 360;
+  while (minU + shift >= 180) shift -= 360;
+
+  const unwrappedRings: Position[][] = [
+    shift === 0 ? outerU : outerU.map((p) => [p[0] + shift, p[1]]),
+  ];
+  for (let r = 1; r < rings.length; r++) {
+    const holeU = unwrapSingle(rings[r], meanU);
+    unwrappedRings.push(shift === 0 ? holeU : holeU.map((p) => [p[0] + shift, p[1]]));
+  }
+
+  const minLon = minU + shift;
+  const maxLon = maxU + shift;
+  const intervals: [number, number][] =
+    maxLon <= 180
+      ? [[minLon, maxLon]]
+      : [
+          [minLon, 180],
+          [-180, maxLon - 360],
+        ];
+
+  return { unwrappedRings, minLon, maxLon, intervals };
+}
+
+function pointInRing2D(lon: number, lat: number, ring: Position[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function pointInPolygon2D(lon: number, lat: number, rings: Position[][]): boolean {
+  if (!pointInRing2D(lon, lat, rings[0])) return false;
+  for (let r = 1; r < rings.length; r++) {
+    if (pointInRing2D(lon, lat, rings[r])) return false;
+  }
+  return true;
+}
+
+function getPickSpatialIndex(dataset: WorldGeoDataset): PickSpatialIndex {
+  let idx = pickIndexCache.get(dataset);
+  if (idx) return idx;
+
+  const cells: (PolyPickEntry[] | null)[] = new Array(GRID_COLS * GRID_ROWS).fill(null);
+  const colScale = GRID_COLS / 360;
+  const rowScale = GRID_ROWS / 180;
+
+  // Insert in pickOrderedFeatures order (smallest-area first) so enclaves always win inside each cell
+  for (let i = 0; i < dataset.pickOrderedFeatures.length; i++) {
+    const gf = dataset.pickOrderedFeatures[i];
+    const geom = gf.feature.geometry;
+    const polys: Polygon[] =
+      geom.type === 'Polygon'
+        ? [geom]
+        : geom.coordinates.map((coords) => ({ type: 'Polygon', coordinates: coords }));
+
+    for (let b = 0; b < gf.bboxes.length; b++) {
+      const bbox = gf.bboxes[b];
+      const poly = polys[b];
+      if (!poly) continue;
+
+      const polar = isPolarPolygon(poly.coordinates);
+      const unwrapped = polar ? null : unwrapPolygonForPicking(poly.coordinates);
+      const entry: PolyPickEntry = {
+        gf,
+        bbox,
+        poly,
+        unwrappedRings: unwrapped ? unwrapped.unwrappedRings : null,
+        unwrappedMinLon: unwrapped ? unwrapped.minLon : bbox.minLon,
+        unwrappedMaxLon: unwrapped ? unwrapped.maxLon : bbox.maxLon,
+      };
+
+      const lonIntervals: [number, number][] = unwrapped
+        ? unwrapped.intervals
+        : [[bbox.minLon, bbox.maxLon]];
+
+      const r0 = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor((bbox.minLat - BBOX_PAD + 90) * rowScale)));
+      const r1 = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor((bbox.maxLat + BBOX_PAD + 90) * rowScale)));
+
+      for (let k = 0; k < lonIntervals.length; k++) {
+        const [wLon, eLon] = lonIntervals[k];
+        const c0 = Math.max(0, Math.min(GRID_COLS - 1, Math.floor((wLon - BBOX_PAD + 180) * colScale)));
+        const c1 = Math.max(0, Math.min(GRID_COLS - 1, Math.floor((eLon + BBOX_PAD + 180) * colScale)));
+
+        for (let r = r0; r <= r1; r++) {
+          const rowOffset = r * GRID_COLS;
+          for (let c = c0; c <= c1; c++) {
+            const cellIdx = rowOffset + c;
+            let bucket = cells[cellIdx];
+            if (!bucket) {
+              bucket = [];
+              cells[cellIdx] = bucket;
+            }
+            bucket.push(entry);
+          }
+        }
+      }
+    }
+  }
+
+  const microstates: MicrostatePickEntry[] = dataset.microstates.map((gf) => {
+    const lonRad = gf.focusCenter[0] * DEG2RAD;
+    const latRad = gf.focusCenter[1] * DEG2RAD;
+    const cosLat = Math.cos(latRad);
+    return {
+      gf,
+      lat: gf.focusCenter[1],
+      ux: cosLat * Math.cos(lonRad),
+      uy: cosLat * Math.sin(lonRad),
+      uz: Math.sin(latRad),
+      isTiny: gf.area < 4e-5,
+    };
+  });
+
+  idx = { cells, microstates };
+  pickIndexCache.set(dataset, idx);
+  return idx;
+}
+
+/**
+ * Exact spherical point-in-polygon picking with spatial-grid acceleration and microstate proximity forgiveness.
  * Returns the picked GlobeFeature (sovereign or territory), or null if ocean.
  */
 export function pickGlobeFeature(
   dataset: WorldGeoDataset,
-  lon: number,
+  rawLon: number,
   lat: number,
   microstateToleranceDeg: number,
 ): GlobeFeature | null {
-  const pt: [number, number] = [lon, lat];
+  const lon = ((((rawLon + 180) % 360) + 360) % 360) - 180;
+  const index = getPickSpatialIndex(dataset);
 
   // 1. Check ultra-tiny microstates (Vatican, Monaco, San Marino, Andorra, Liechtenstein,
-  // Singapore, Nauru, Tuvalu) with a tight, precise ring radius so clicking their ring works
-  // effortlessly without stealing clicks from surrounding Italy/France/Spain/Malaysia!
-  const tinyRingRad = (Math.min(0.32, microstateToleranceDeg * 0.34) * Math.PI) / 180;
+  // Singapore, Nauru, Tuvalu) via unit-sphere dot product (zero per-microstate trig!).
+  const tinyRingRad = Math.min(0.32, microstateToleranceDeg * 0.34) * DEG2RAD;
+  const oceanMicroRad = microstateToleranceDeg * DEG2RAD;
+  let bestTinyCos = Math.cos(tinyRingRad);
   let closestTiny: GlobeFeature | null = null;
-  let closestTinyRad = tinyRingRad;
-
+  let bestOceanCos = Math.cos(oceanMicroRad);
   let closestOceanMicro: GlobeFeature | null = null;
-  let closestOceanMicroRad = (microstateToleranceDeg * Math.PI) / 180;
+
+  const lonRad = lon * DEG2RAD;
+  const latRad = lat * DEG2RAD;
+  const cosLat = Math.cos(latRad);
+  const px = cosLat * Math.cos(lonRad);
+  const py = cosLat * Math.sin(lonRad);
+  const pz = Math.sin(latRad);
 
   const maxLatDeg = microstateToleranceDeg + 0.5;
-  for (let i = 0; i < dataset.microstates.length; i++) {
-    const ms = dataset.microstates[i];
-    // Fast latitude pre-reject avoids expensive spherical trig on distant microstates
-    if (Math.abs(lat - ms.focusCenter[1]) > maxLatDeg) continue;
-    const d = geoDistance(pt, ms.focusCenter);
-    if (ms.area < 4e-5 && d < closestTinyRad) {
-      closestTinyRad = d;
-      closestTiny = ms;
+  const micros = index.microstates;
+  for (let i = 0; i < micros.length; i++) {
+    const ms = micros[i];
+    if (Math.abs(lat - ms.lat) > maxLatDeg) continue;
+    const dot = px * ms.ux + py * ms.uy + pz * ms.uz;
+    if (ms.isTiny && dot > bestTinyCos) {
+      bestTinyCos = dot;
+      closestTiny = ms.gf;
     }
-    if (d < closestOceanMicroRad) {
-      closestOceanMicroRad = d;
-      closestOceanMicro = ms;
+    if (dot > bestOceanCos) {
+      bestOceanCos = dot;
+      closestOceanMicro = ms.gf;
     }
   }
 
@@ -383,19 +605,31 @@ export function pickGlobeFeature(
     return closestTiny;
   }
 
-  // 2. Exact polygon hit, ordered smallest-area first (enclaves like Lesotho & Palestine win!)
-  for (let i = 0; i < dataset.pickOrderedFeatures.length; i++) {
-    const gf = dataset.pickOrderedFeatures[i];
-    let inAnyBox = false;
-    for (let b = 0; b < gf.bboxes.length; b++) {
-      if (pointInBBox(lon, lat, gf.bboxes[b])) {
-        inAnyBox = true;
-        break;
+  // 2. Exact polygon hit via 5° spatial grid (buckets pre-sorted smallest-area first for enclaves)
+  const col = Math.max(0, Math.min(GRID_COLS - 1, Math.floor((lon + 180) * (GRID_COLS / 360))));
+  const row = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor((lat + 90) * (GRID_ROWS / 180))));
+  const bucket = index.cells[row * GRID_COLS + col];
+  if (bucket) {
+    let pt: [number, number] | null = null;
+    for (let i = 0; i < bucket.length; i++) {
+      const entry = bucket[i];
+      if (lat < entry.bbox.minLat - BBOX_PAD || lat > entry.bbox.maxLat + BBOX_PAD) continue;
+      if (entry.unwrappedRings) {
+        let testLon = lon;
+        if (testLon < entry.unwrappedMinLon - BBOX_PAD) testLon += 360;
+        if (testLon < entry.unwrappedMinLon - BBOX_PAD || testLon > entry.unwrappedMaxLon + BBOX_PAD) {
+          continue;
+        }
+        if (pointInPolygon2D(testLon, lat, entry.unwrappedRings)) {
+          return entry.gf;
+        }
+      } else {
+        if (lon < entry.bbox.minLon - BBOX_PAD || lon > entry.bbox.maxLon + BBOX_PAD) continue;
+        if (!pt) pt = [lon, lat];
+        if (geoContains(entry.poly, pt)) {
+          return entry.gf;
+        }
       }
-    }
-    if (!inAnyBox) continue;
-    if (geoContains(gf.feature, pt)) {
-      return gf;
     }
   }
 

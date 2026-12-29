@@ -57,14 +57,41 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
   clickCbRef.current = onCountryClick;
   hoverCbRef.current = onHoverChange;
 
+  const initialOptionsRef = useRef({
+    theme,
+    colorblindMode,
+    countryStates,
+    capitalPin,
+    showMicrostateDots,
+    showLabels,
+    showWaterLabels,
+    hideSpoilerWaterLabels,
+    autoRotate,
+  });
+  initialOptionsRef.current = {
+    theme,
+    colorblindMode,
+    countryStates,
+    capitalPin,
+    showMicrostateDots,
+    showLabels,
+    showWaterLabels,
+    hideSpoilerWaterLabels,
+    autoRotate,
+  };
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
-    const engine = new GlobeEngine(el, {
-      onCountryClick: (feat) => clickCbRef.current?.(feat),
-      onHoverChange: (ev) => hoverCbRef.current?.(ev),
-    });
+    const engine = new GlobeEngine(
+      el,
+      {
+        onCountryClick: (feat) => clickCbRef.current?.(feat),
+        onHoverChange: (ev) => hoverCbRef.current?.(ev),
+      },
+      initialOptionsRef.current,
+    );
     engineRef.current = engine;
 
     return () => {
@@ -120,5 +147,12 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
     showDistanceArc: (from, to, dur) => engineRef.current?.showDistanceArc(from, to, dur),
   }));
 
-  return <div ref={containerRef} className="globe-viewport" aria-label="Interactive 3D World Globe" />;
+  return (
+    <div
+      ref={containerRef}
+      className="globe-viewport"
+      role="region"
+      aria-label="Interactive 3D World Globe"
+    />
+  );
 });
