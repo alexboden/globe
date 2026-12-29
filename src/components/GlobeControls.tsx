@@ -64,6 +64,7 @@ export function GlobeControls({
           onClick={onToggleLabels}
           title={labelsEnabled ? 'Hide country labels' : 'Show country labels'}
           aria-label="Toggle country labels"
+          aria-pressed={labelsEnabled}
         >
           <Tag size={16} />
         </button>
@@ -75,6 +76,7 @@ export function GlobeControls({
         onClick={onToggleWaterLabels}
         title={showWaterLabels ? 'Hide ocean & sea labels' : 'Show ocean & sea labels'}
         aria-label="Toggle ocean and sea labels"
+        aria-pressed={showWaterLabels}
       >
         <Waves size={16} />
       </button>
@@ -89,6 +91,7 @@ export function GlobeControls({
             : 'Show microstate locator rings (helps spot tiny islands & city-states)'
         }
         aria-label="Toggle microstate rings"
+        aria-pressed={showMicrostateDots}
       >
         <CircleDot size={17} />
       </button>

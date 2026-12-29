@@ -29,6 +29,7 @@ import {
   type RegionFilter,
 } from '../game/types';
 import type { GlobeTheme } from '../globe/GlobeEngine';
+import { COUNTRIES_BY_CONTINENT } from '../utils/countryGroups';
 
 interface TopBarProps {
   mode: GameMode;
@@ -67,7 +68,7 @@ const MODE_ITEMS: {
 
 function getRegionCount(region: RegionFilter): number {
   if (region === 'World') return COUNTRIES.length;
-  return COUNTRIES.filter((c) => c.continent === region).length;
+  return COUNTRIES_BY_CONTINENT[region].length;
 }
 
 export function TopBar({
@@ -225,6 +226,11 @@ export function TopBar({
           className={`lists-trigger-btn glass-panel ${usingCustomList ? 'active' : ''}`}
           onClick={onOpenListsModal}
           title="Create or manage custom practice lists"
+          aria-label={
+            customLists.length > 0
+              ? `Practice lists (${customLists.length})`
+              : 'Practice lists'
+          }
         >
           <BookmarkPlus size={15} />
           <span>Lists</span>
@@ -255,20 +261,22 @@ export function TopBar({
 
         <button
           type="button"
-          className="icon-btn glass-panel"
+          className="icon-btn glass-panel desktop-only-topbar-btn"
           onClick={onToggleTheme}
           title={theme === 'oceanic' ? 'Switch to Midnight Globe' : 'Switch to Oceanic Atlas'}
-          aria-label="Toggle globe theme"
+          aria-label={theme === 'oceanic' ? 'Switch to Midnight Globe theme' : 'Switch to Oceanic Atlas theme'}
+          aria-pressed={theme === 'midnight'}
         >
           {theme === 'oceanic' ? <Moon size={16} /> : <Sun size={16} />}
         </button>
 
         <button
           type="button"
-          className="icon-btn glass-panel"
+          className="icon-btn glass-panel desktop-only-topbar-btn"
           onClick={onToggleSound}
           title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-          aria-label="Toggle sound effects"
+          aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+          aria-pressed={soundEnabled}
         >
           {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
         </button>

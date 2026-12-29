@@ -59,6 +59,7 @@ export function ExploreHud({
 }: ExploreHudProps) {
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
+  const [selectedIdx, setSelectedIdx] = useState(0);
   const [enrichedState, setEnrichedState] = useState<{
     key: string;
     data: EnrichedCountryInfo;
@@ -77,10 +78,12 @@ export function ExploreHud({
     inputRef: searchInputRef,
     onChar: (ch) => {
       setQuery((prev) => prev + ch);
+      setSelectedIdx(0);
       setFocused(true);
     },
     onBackspace: () => {
       setQuery((prev) => prev.slice(0, -1));
+      setSelectedIdx(0);
       setFocused(true);
     },
   });
@@ -201,8 +204,35 @@ export function ExploreHud({
             value={query}
             onFocus={() => setFocused(true)}
             onBlur={() => setTimeout(() => setFocused(false), 160)}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search any country, territory, or capital..."
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (!focused || results.length === 0) return;
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSelectedIdx((i) => (i + 1) % results.length);
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSelectedIdx((i) => (i - 1 + results.length) % results.length);
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const picked = results[selectedIdx] ?? results[0];
+                if (picked) {
+                  onSelectEntity(picked);
+                  setQuery('');
+                  setFocused(false);
+                  searchInputRef.current?.blur();
+                }
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setFocused(false);
+                searchInputRef.current?.blur();
+              }
+            }}
+            aria-label="Search countries, territories, or capitals"
+            placeholder="Search any country, territory, or capital…"
             autoComplete="off"
           />
           {query && (
@@ -210,7 +240,10 @@ export function ExploreHud({
               type="button"
               className="btn btn-ghost"
               style={{ padding: 5 }}
-              onClick={() => setQuery('')}
+              onClick={() => {
+                setQuery('');
+                setSelectedIdx(0);
+              }}
               aria-label="Clear search"
             >
               <X size={14} />
@@ -228,16 +261,25 @@ export function ExploreHud({
         </div>
 
         {focused && results.length > 0 && (
-          <div className="suggestions-list glass-panel hud-interactive" style={{ width: '100%' }}>
-            {results.map((item) => (
+          <div
+            className="suggestions-list glass-panel hud-interactive"
+            style={{ width: '100%' }}
+            role="listbox"
+            aria-label="Search results"
+          >
+            {results.map((item, idx) => (
               <button
                 key={item.featureKey}
                 type="button"
-                className="suggestion-item"
+                role="option"
+                aria-selected={idx === selectedIdx}
+                className={`suggestion-item ${idx === selectedIdx ? 'highlighted' : ''}`}
+                onMouseEnter={() => setSelectedIdx(idx)}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   onSelectEntity(item);
                   setQuery('');
+                  setFocused(false);
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -425,6 +467,7 @@ export function ExploreHud({
               <button
                 type="button"
                 className="btn"
+                aria-expanded={listMenuOpen}
                 onClick={() => setListMenuOpen((v) => !v)}
                 title="Add or remove this country from a Practice List"
               >

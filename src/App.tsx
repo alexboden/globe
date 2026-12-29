@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackupModal } from './components/BackupModal';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { BlitzHud, type BlitzAutoMatchResult } from './components/BlitzHud';
 import { BordersHud } from './components/BordersHud';
 import { CountryFlag } from './components/CountryFlag';
@@ -12,11 +20,22 @@ import {
   type LearnPhase,
   type LearnSessionSummaryItem,
 } from './components/LearnHud';
-import { ListsModal, type SessionSnapshot } from './components/ListsModal';
+import type { SessionSnapshot } from './components/ListsModal';
 import { QuizHud } from './components/QuizHud';
-import { RecordsModal } from './components/RecordsModal';
-import { SummaryModal } from './components/SummaryModal';
 import { TopBar } from './components/TopBar';
+
+const BackupModal = lazy(() =>
+  import('./components/BackupModal').then((m) => ({ default: m.BackupModal })),
+);
+const ListsModal = lazy(() =>
+  import('./components/ListsModal').then((m) => ({ default: m.ListsModal })),
+);
+const RecordsModal = lazy(() =>
+  import('./components/RecordsModal').then((m) => ({ default: m.RecordsModal })),
+);
+const SummaryModal = lazy(() =>
+  import('./components/SummaryModal').then((m) => ({ default: m.SummaryModal })),
+);
 import { getCapitalCoord } from './data/capitalCoords';
 import {
   COUNTRIES,
@@ -131,9 +150,14 @@ export default function App() {
 
   const dataset = useMemo(() => getWorldGeoDataset(), []);
 
-  // Persisted User Preferences
+  // Persisted User Preferences (skip initial-mount redundant localStorage write)
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
+  const prefsMountedRef = useRef(false);
   useEffect(() => {
+    if (!prefsMountedRef.current) {
+      prefsMountedRef.current = true;
+      return;
+    }
     savePreferences(prefs);
   }, [prefs]);
 
@@ -162,6 +186,8 @@ export default function App() {
   // Global mode, custom lists & modals
   const [mode, setMode] = useState<GameMode>('learn');
   const [customLists, setCustomLists] = useState<CustomList[]>(() => loadCustomLists());
+  const customListsRef = useRef(customLists);
+  customListsRef.current = customLists;
   const [poolSelection, setPoolSelection] = useState<PoolSelection>('World');
   const [listsModalOpen, setListsModalOpen] = useState(false);
   const [listsModalDraft, setListsModalDraft] = useState<{
@@ -169,6 +195,8 @@ export default function App() {
     countryIds: string[];
   } | null>(null);
   const [records, setRecords] = useState<PersonalRecordsStore>(() => loadPersonalRecords());
+  const recordsRef = useRef(records);
+  recordsRef.current = records;
   const [recordsModalOpen, setRecordsModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [lastQuizRecordBadges, setLastQuizRecordBadges] = useState<string[]>([]);
@@ -177,12 +205,12 @@ export default function App() {
   const quizRecordedRef = useRef(false);
   const blitzRecordedRef = useRef(false);
 
-  // Hover state for tooltip
-  const [hoverInfo, setHoverInfo] = useState<GlobeHoverEvent>({
-    feature: null,
-    clientX: 0,
-    clientY: 0,
-  });
+  // Hover state: only re-render React when the hovered feature key changes;
+  // position tooltip imperatively via transform so mousemove never triggers full-app re-renders.
+  const [hoveredFeature, setHoveredFeature] = useState<GlobeFeature | null>(null);
+  const prevHoveredKeyRef = useRef<string | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const hoverPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   // Shared feedback toast, setting toast, & lazy-loaded country fact card
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
@@ -190,6 +218,8 @@ export default function App() {
   const settingToastTimerRef = useRef<number | null>(null);
   const settingToastIdRef = useRef(1);
   const [activeFact, setActiveFact] = useState<ActiveCountryFact | null>(null);
+  const activeFactRef = useRef(activeFact);
+  activeFactRef.current = activeFact;
   const factIdRef = useRef(1);
 
   // ==================== QUIZ STATE (Pinpoint / Identify / Capitals / Flags) ====================
@@ -209,6 +239,8 @@ export default function App() {
 
   // ==================== BLITZ / NAME ALL STATE ====================
   const [blitzFoundIds, setBlitzFoundIds] = useState<Set<string>>(() => new Set());
+  const blitzFoundIdsRef = useRef(blitzFoundIds);
+  blitzFoundIdsRef.current = blitzFoundIds;
   const [blitzStarted, setBlitzStarted] = useState(false);
   const [blitzElapsed, setBlitzElapsed] = useState(0);
   const [blitzFinished, setBlitzFinished] = useState(false);
@@ -283,10 +315,30 @@ export default function App() {
   >([]);
   learnQueueRef.current = learnPracticeQueue;
 
-  // Persist custom lists whenever they change
+  // Persist custom lists whenever they change (skip initial-mount redundant write)
+  const listsMountedRef = useRef(false);
   useEffect(() => {
+    if (!listsMountedRef.current) {
+      listsMountedRef.current = true;
+      return;
+    }
     saveCustomLists(customLists);
   }, [customLists]);
+
+  // Clean up all module-level timer refs on unmount
+  useEffect(() => {
+    return () => {
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+      }
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+      if (settingToastTimerRef.current !== null) {
+        window.clearTimeout(settingToastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Track mobile virtual keyboard height so bottom typing dock floats cleanly above it
   useEffect(() => {
@@ -368,16 +420,14 @@ export default function App() {
   }, []);
 
   const cycleActiveFact = useCallback(() => {
-    setActiveFact((prev) => {
-      if (!prev) return null;
-      const targetCountry = prev.country;
-      const avoidText = prev.fact.text;
-      const reqId = ++factIdRef.current;
-      void pickRandomCountryFactAsync(targetCountry.iso2, avoidText).then((nextFact) => {
-        if (!nextFact || factIdRef.current !== reqId) return;
-        setActiveFact({ id: reqId, country: targetCountry, fact: nextFact });
-      });
-      return prev;
+    const prev = activeFactRef.current;
+    if (!prev) return;
+    const targetCountry = prev.country;
+    const avoidText = prev.fact.text;
+    const reqId = ++factIdRef.current;
+    void pickRandomCountryFactAsync(targetCountry.iso2, avoidText).then((nextFact) => {
+      if (!nextFact || factIdRef.current !== reqId) return;
+      setActiveFact({ id: reqId, country: targetCountry, fact: nextFact });
     });
   }, []);
 
@@ -402,33 +452,45 @@ export default function App() {
     const sharedParam = params.get('list');
     if (sharedParam) {
       const decoded = decodeSharedListParam(sharedParam);
+      let flyTimer: number | null = null;
       if (decoded) {
-        setCustomLists((prev) => {
-          const existing = prev.find(
-            (l) =>
-              l.name === decoded.name &&
-              l.countryIds.length === decoded.countryIds.length &&
-              l.countryIds.every((id, i) => id === decoded.countryIds[i]),
-          );
-          const listToUse = existing ?? decoded;
-          setPoolSelection(`list:${listToUse.id}`);
-          const cam = computeCameraForCountries(
-            getPoolForSelection(`list:${listToUse.id}`, existing ? prev : [decoded, ...prev]),
-            dataset,
-          );
-          setTimeout(() => globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 780), 80);
-          return existing ? prev : [decoded, ...prev];
-        });
+        const currentLists = customListsRef.current;
+        const existing = currentLists.find(
+          (l) =>
+            l.name === decoded.name &&
+            l.countryIds.length === decoded.countryIds.length &&
+            l.countryIds.every((id, i) => id === decoded.countryIds[i]),
+        );
+        const listToUse = existing ?? decoded;
+        const nextLists = existing ? currentLists : [decoded, ...currentLists];
+        if (!existing) {
+          setCustomLists(nextLists);
+        }
+        setPoolSelection(`list:${listToUse.id}`);
+        const cam = computeCameraForCountries(
+          getPoolForSelection(`list:${listToUse.id}`, nextLists),
+          dataset,
+        );
+        flyTimer = window.setTimeout(
+          () => globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 780),
+          80,
+        );
         showSettingToast(`Imported shared list "${decoded.name}" (${decoded.countryIds.length})`, 3200);
       }
       params.delete('list');
       const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', cleanUrl);
-      return;
+      return () => {
+        if (flyTimer !== null) window.clearTimeout(flyTimer);
+      };
     }
 
     const preset = REGION_CAMERA_PRESETS.World;
-    setTimeout(() => globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750), 60);
+    const flyTimer = window.setTimeout(
+      () => globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750),
+      60,
+    );
+    return () => window.clearTimeout(flyTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -509,22 +571,29 @@ export default function App() {
     [poolSelection, prefs.blitzDuration, customLists, getCameraForSelection, updatePref],
   );
 
-  // Blitz timer interval
+  // Blitz timer interval (pure state update; completion handled in effect below)
   useEffect(() => {
     if (mode !== 'blitz' || !blitzStarted || blitzFinished) return;
     const id = window.setInterval(() => {
-      setBlitzElapsed((prev) => {
-        const next = prev + 1;
-        if (prefs.blitzDuration > 0 && next >= prefs.blitzDuration) {
-          setBlitzFinished(true);
-          sfx.playComplete();
-          return prefs.blitzDuration;
-        }
-        return next;
-      });
+      setBlitzElapsed((prev) =>
+        prefs.blitzDuration > 0 ? Math.min(prefs.blitzDuration, prev + 1) : prev + 1,
+      );
     }, 1000);
     return () => window.clearInterval(id);
   }, [mode, blitzStarted, blitzFinished, prefs.blitzDuration]);
+
+  useEffect(() => {
+    if (
+      mode === 'blitz' &&
+      blitzStarted &&
+      !blitzFinished &&
+      prefs.blitzDuration > 0 &&
+      blitzElapsed >= prefs.blitzDuration
+    ) {
+      setBlitzFinished(true);
+      sfx.playComplete();
+    }
+  }, [mode, blitzStarted, blitzFinished, prefs.blitzDuration, blitzElapsed]);
 
   // Sync sound setting
   useEffect(() => {
@@ -541,24 +610,23 @@ export default function App() {
     const correctCount = results.filter((r) => r.correct).length;
     const firstTryCount = results.filter((r) => r.correct && r.attempts === 1).length;
 
-    setRecords((prev) => {
-      const outcome = recordQuizCompletion(prev, {
-        mode,
-        capitalsSubMode: mode === 'capitals' ? prefs.capitalsSubMode : undefined,
-        flagsSubMode: mode === 'flags' ? prefs.flagsSubMode : undefined,
-        selection: poolSelection,
-        selectionLabel,
-        roundLength: prefs.roundLength,
-        score,
-        correctCount,
-        firstTryCount,
-        totalCount: results.length,
-        bestStreak,
-        elapsedSeconds: quizElapsed,
-      });
-      setLastQuizRecordBadges(outcome.badges);
-      return outcome.store;
+    const outcome = recordQuizCompletion(recordsRef.current, {
+      mode,
+      capitalsSubMode: mode === 'capitals' ? prefs.capitalsSubMode : undefined,
+      flagsSubMode: mode === 'flags' ? prefs.flagsSubMode : undefined,
+      selection: poolSelection,
+      selectionLabel,
+      roundLength: prefs.roundLength,
+      score,
+      correctCount,
+      firstTryCount,
+      totalCount: results.length,
+      bestStreak,
+      elapsedSeconds: quizElapsed,
     });
+    recordsRef.current = outcome.store;
+    setRecords(outcome.store);
+    setLastQuizRecordBadges(outcome.badges);
   }, [
     quizComplete,
     mode,
@@ -580,18 +648,17 @@ export default function App() {
     if (blitzFoundIds.size === 0 || pool.length === 0) return;
 
     blitzRecordedRef.current = true;
-    setRecords((prev) => {
-      const outcome = recordBlitzCompletion(prev, {
-        selection: poolSelection,
-        selectionLabel,
-        duration: prefs.blitzDuration,
-        foundCount: blitzFoundIds.size,
-        totalCount: pool.length,
-        elapsedSeconds: blitzElapsed,
-      });
-      setLastBlitzRecordBadges(outcome.badges);
-      return outcome.store;
+    const outcome = recordBlitzCompletion(recordsRef.current, {
+      selection: poolSelection,
+      selectionLabel,
+      duration: prefs.blitzDuration,
+      foundCount: blitzFoundIds.size,
+      totalCount: pool.length,
+      elapsedSeconds: blitzElapsed,
     });
+    recordsRef.current = outcome.store;
+    setRecords(outcome.store);
+    setLastBlitzRecordBadges(outcome.badges);
   }, [
     blitzFinished,
     mode,
@@ -852,21 +919,27 @@ export default function App() {
   const handleToggleCountryInList = useCallback(
     (listId: string, countryId: string) => {
       const cName = COUNTRY_BY_ID[countryId]?.name ?? 'Country';
+      const targetList = customListsRef.current.find((l) => l.id === listId);
+      if (!targetList) return;
+      const exists = targetList.countryIds.includes(countryId);
+
       setCustomLists((prev) =>
         prev.map((l) => {
           if (l.id !== listId) return l;
-          const exists = l.countryIds.includes(countryId);
-          const nextIds = exists
+          const nextIds = l.countryIds.includes(countryId)
             ? l.countryIds.filter((id) => id !== countryId)
             : [...l.countryIds, countryId];
-          showToast(
-            'info',
-            exists ? `Removed ${cName} from "${l.name}"` : `Added ${cName} to "${l.name}"`,
-            undefined,
-            1600,
-          );
           return { ...l, countryIds: nextIds, updatedAt: Date.now() };
         }),
+      );
+
+      showToast(
+        'info',
+        exists
+          ? `Removed ${cName} from "${targetList.name}"`
+          : `Added ${cName} to "${targetList.name}"`,
+        undefined,
+        1600,
       );
     },
     [showToast],
@@ -1314,22 +1387,18 @@ export default function App() {
   );
 
   const handleLearnTourPrev = useCallback(() => {
-    setLearnTourIndex((idx) => {
-      const next = Math.max(0, idx - 1);
-      const target = learnTourCountries[next];
-      if (target) globeRef.current?.flyToCountry(target.id, 680);
-      return next;
-    });
-  }, [learnTourCountries]);
+    const next = Math.max(0, learnTourIndex - 1);
+    setLearnTourIndex(next);
+    const target = learnTourCountries[next];
+    if (target) globeRef.current?.flyToCountry(target.id, 680);
+  }, [learnTourCountries, learnTourIndex]);
 
   const handleLearnTourNext = useCallback(() => {
-    setLearnTourIndex((idx) => {
-      const next = Math.min(learnTourCountries.length - 1, idx + 1);
-      const target = learnTourCountries[next];
-      if (target) globeRef.current?.flyToCountry(target.id, 680);
-      return next;
-    });
-  }, [learnTourCountries]);
+    const next = Math.min(learnTourCountries.length - 1, learnTourIndex + 1);
+    setLearnTourIndex(next);
+    const target = learnTourCountries[next];
+    if (target) globeRef.current?.flyToCountry(target.id, 680);
+  }, [learnTourCountries, learnTourIndex]);
 
   const handleLearnTourMarkKnown = useCallback(
     (country: CountryMeta) => {
@@ -2178,19 +2247,19 @@ export default function App() {
   const registerBlitzMatch = useCallback(
     (country: CountryMeta) => {
       if (!blitzStarted) setBlitzStarted(true);
-      setBlitzFoundIds((prev) => {
-        if (prev.has(country.id)) return prev;
-        const next = new Set(prev);
-        next.add(country.id);
+      if (blitzFoundIdsRef.current.has(country.id)) return;
 
-        if (next.size >= pool.length) {
-          setBlitzFinished(true);
-          sfx.playComplete();
-        } else {
-          sfx.playCorrect(Math.min(next.size, 8));
-        }
-        return next;
-      });
+      const next = new Set(blitzFoundIdsRef.current);
+      next.add(country.id);
+      blitzFoundIdsRef.current = next;
+      setBlitzFoundIds(next);
+
+      if (next.size >= pool.length) {
+        setBlitzFinished(true);
+        sfx.playComplete();
+      } else {
+        sfx.playCorrect(Math.min(next.size, 8));
+      }
 
       showToast(
         'correct',
@@ -2268,6 +2337,9 @@ export default function App() {
   );
 
   // ==================== BUILD 3D GLOBE COLOR STATES ====================
+  const { applyBordersGlobeStates } = borders;
+  const { applyDailyGlobeStates } = daily;
+
   const countryStates = useMemo<Map<string, CountryState>>(() => {
     const map = new Map<string, CountryState>();
 
@@ -2285,12 +2357,12 @@ export default function App() {
     }
 
     if (mode === 'borders') {
-      borders.applyBordersGlobeStates(prefs.bordersSubMode, map);
+      applyBordersGlobeStates(prefs.bordersSubMode, map);
       return map;
     }
 
     if (mode === 'daily') {
-      daily.applyDailyGlobeStates(map);
+      applyDailyGlobeStates(map);
       return map;
     }
 
@@ -2382,8 +2454,8 @@ export default function App() {
     pool,
     poolIdSet,
     exploreEntity,
-    borders,
-    daily,
+    applyBordersGlobeStates,
+    applyDailyGlobeStates,
     prefs.bordersSubMode,
     prefs.capitalsSubMode,
     blitzFoundIds,
@@ -2463,8 +2535,25 @@ export default function App() {
   ]);
 
   // ==================== SPOILER-FREE HOVER TOOLTIP ====================
+  const handleHoverChange = useCallback((ev: GlobeHoverEvent) => {
+    const el = tooltipRef.current;
+    const estWidth = el ? el.offsetWidth || 220 : 220;
+    const estHeight = el ? el.offsetHeight || 36 : 36;
+    const x = Math.max(8, Math.min(window.innerWidth - estWidth - 16, ev.clientX + 14));
+    const y = Math.max(48, Math.min(window.innerHeight - estHeight - 12, ev.clientY - 14));
+    hoverPosRef.current = { x, y };
+    if (el) {
+      el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+    const nextKey = ev.feature?.key ?? null;
+    if (nextKey !== prevHoveredKeyRef.current) {
+      prevHoveredKeyRef.current = nextKey;
+      setHoveredFeature(ev.feature);
+    }
+  }, []);
+
   const tooltipContent = useMemo(() => {
-    const feat = hoverInfo.feature;
+    const feat = hoveredFeature;
     if (!feat) return null;
 
     if (mode === 'explore') {
@@ -2562,10 +2651,17 @@ export default function App() {
     }
     return null;
   }, [
-    hoverInfo.feature,
+    hoveredFeature,
     mode,
     prefs.bordersSubMode,
-    borders,
+    borders.chainChallenge,
+    borders.chainPath,
+    borders.chainComplete,
+    borders.chainRevealed,
+    borders.neighborsTarget,
+    borders.neighborsFoundIds,
+    borders.neighborsComplete,
+    borders.neighborsRevealed,
     daily.completedRecord,
     daily.entries,
     blitzFoundIds,
@@ -2577,6 +2673,16 @@ export default function App() {
     learnClearedIds,
     learnPracticeQueue,
   ]);
+
+  // Synchronize tooltip position immediately when content appears/changes
+  useLayoutEffect(() => {
+    const el = tooltipRef.current;
+    if (!el || !tooltipContent) return;
+    const { x, y } = hoverPosRef.current;
+    const clampedX = Math.max(8, Math.min(window.innerWidth - (el.offsetWidth || 220) - 16, x));
+    const clampedY = Math.max(48, Math.min(window.innerHeight - (el.offsetHeight || 36) - 12, y));
+    el.style.transform = `translate3d(${clampedX}px, ${clampedY}px, 0)`;
+  }, [tooltipContent]);
 
   const correctQuizCount = useMemo(() => results.filter((r) => r.correct).length, [results]);
   const firstTryQuizCount = useMemo(
@@ -2628,12 +2734,32 @@ export default function App() {
     return pickSnowballMixCountries(pool, learnTourCountries, activeSrsStore, maxMix, nowMs).length;
   }, [learnPhase, learnTourCountries, pool, activeSrsStore, nowMs]);
 
+  const learnSessionSummary = useMemo(
+    () => Object.values(learnSummaryMap),
+    [learnSummaryMap],
+  );
+
+  const handleToggleTheme = useCallback(() => {
+    const next = prefs.theme === 'oceanic' ? 'midnight' : 'oceanic';
+    updatePref('theme', next);
+    showSettingToast(
+      next === 'midnight' ? 'Switched to Midnight Globe' : 'Switched to Oceanic Atlas',
+    );
+  }, [prefs.theme, updatePref, showSettingToast]);
+
+  const handleToggleSound = useCallback(() => {
+    const next = !prefs.soundEnabled;
+    updatePref('soundEnabled', next);
+    showSettingToast(next ? 'Sound effects enabled' : 'Sound effects muted');
+  }, [prefs.soundEnabled, updatePref, showSettingToast]);
+
   const handleImportBackup = useCallback(
     (payload: GlobeBackupPayload) => {
       srsStoresRef.current = payload.srs;
       setSrsStores(payload.srs);
       setStudyActivity(payload.studyActivity);
       setCustomLists(payload.customLists);
+      recordsRef.current = payload.records;
       setRecords(payload.records);
       daily.setDailyStore(payload.daily);
       setPrefs(payload.preferences);
@@ -2665,7 +2791,7 @@ export default function App() {
           (mode === 'learn' && learnPhase === 'practice' && !endlessIntroCountry)
         }
         onCountryClick={handleGlobeCountryClick}
-        onHoverChange={setHoverInfo}
+        onHoverChange={handleHoverChange}
       />
 
       {/* Floating Cartographic HUD */}
@@ -2686,19 +2812,9 @@ export default function App() {
           srsDueCount={globalSrsDueCount}
           dailyCompletedToday={daily.dailyCompletedToday}
           theme={prefs.theme}
-          onToggleTheme={() => {
-            const next = prefs.theme === 'oceanic' ? 'midnight' : 'oceanic';
-            updatePref('theme', next);
-            showSettingToast(
-              next === 'midnight' ? 'Switched to Midnight Globe' : 'Switched to Oceanic Atlas',
-            );
-          }}
+          onToggleTheme={handleToggleTheme}
           soundEnabled={prefs.soundEnabled}
-          onToggleSound={() => {
-            const next = !prefs.soundEnabled;
-            updatePref('soundEnabled', next);
-            showSettingToast(next ? 'Sound effects enabled' : 'Sound effects muted');
-          }}
+          onToggleSound={handleToggleSound}
         />
 
         {/* Quiz Modes: Pinpoint, Identify, Capitals, Flags */}
@@ -2746,54 +2862,56 @@ export default function App() {
 
         {/* Quiz Round Summary */}
         {isQuizMode(mode) && quizComplete && (
-          <SummaryModal
-            title="Expedition Complete"
-            subtitle={`${
-              mode === 'pinpoint'
-                ? 'Pinpoint'
-                : mode === 'identify'
-                  ? 'Identify'
-                  : mode === 'flags'
-                    ? prefs.flagsSubMode === 'find-globe'
-                      ? 'Flags (Globe)'
-                      : 'Flags'
-                    : prefs.capitalsSubMode === 'name-capital'
-                      ? 'Capitals'
-                      : 'Capitals (Globe)'
-            } · ${selectionLabel}`}
-            score={score}
-            correctCount={correctQuizCount}
-            firstTryCount={firstTryQuizCount}
-            totalCount={results.length}
-            bestStreak={bestStreak}
-            elapsedSeconds={quizElapsed}
-            personalBest={currentQuizRecord}
-            recordBadges={lastQuizRecordBadges}
-            allRoundCountries={queue}
-            results={results}
-            onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
-            onPlayAgain={() =>
-              startQuizRound(
-                mode,
-                poolSelection,
-                prefs.roundLength,
-                prefs.capitalsSubMode,
-                prefs.flagsSubMode,
-              )
-            }
-            onPracticeCountries={(countries) =>
-              startQuizRound(
-                mode,
-                poolSelection,
-                'all',
-                prefs.capitalsSubMode,
-                prefs.flagsSubMode,
-                customLists,
-                countries,
-              )
-            }
-            onSaveAsList={openSaveAsListModal}
-          />
+          <Suspense fallback={null}>
+            <SummaryModal
+              title="Expedition Complete"
+              subtitle={`${
+                mode === 'pinpoint'
+                  ? 'Pinpoint'
+                  : mode === 'identify'
+                    ? 'Identify'
+                    : mode === 'flags'
+                      ? prefs.flagsSubMode === 'find-globe'
+                        ? 'Flags (Globe)'
+                        : 'Flags'
+                      : prefs.capitalsSubMode === 'name-capital'
+                        ? 'Capitals'
+                        : 'Capitals (Globe)'
+              } · ${selectionLabel}`}
+              score={score}
+              correctCount={correctQuizCount}
+              firstTryCount={firstTryQuizCount}
+              totalCount={results.length}
+              bestStreak={bestStreak}
+              elapsedSeconds={quizElapsed}
+              personalBest={currentQuizRecord}
+              recordBadges={lastQuizRecordBadges}
+              allRoundCountries={queue}
+              results={results}
+              onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
+              onPlayAgain={() =>
+                startQuizRound(
+                  mode,
+                  poolSelection,
+                  prefs.roundLength,
+                  prefs.capitalsSubMode,
+                  prefs.flagsSubMode,
+                )
+              }
+              onPracticeCountries={(countries) =>
+                startQuizRound(
+                  mode,
+                  poolSelection,
+                  'all',
+                  prefs.capitalsSubMode,
+                  prefs.flagsSubMode,
+                  customLists,
+                  countries,
+                )
+              }
+              onSaveAsList={openSaveAsListModal}
+            />
+          </Suspense>
         )}
 
         {/* Daily Challenge Mode */}
@@ -2973,7 +3091,7 @@ export default function App() {
               const t = learnPracticeQueue[0]?.country;
               if (t) globeRef.current?.flyToCountry(t.id, 650);
             }}
-            sessionSummary={Object.values(learnSummaryMap)}
+            sessionSummary={learnSessionSummary}
             onStartNextLesson={(cluster) => startLearnLesson(cluster)}
             onStartDueReview={(cluster) => startLearnDueReview(cluster)}
             onStartDrillKnown={(filter) => startLearnDrillKnown(filter)}
@@ -3168,78 +3286,84 @@ export default function App() {
 
         {/* Practice Lists Manager & Editor Modal */}
         {listsModalOpen && (
-          <ListsModal
-            lists={customLists}
-            activeSelection={poolSelection}
-            sessionSnapshots={sessionSnapshots}
-            initialDraft={listsModalDraft}
-            onClose={() => {
-              setListsModalOpen(false);
-              setListsModalDraft(null);
-            }}
-            onSaveList={handleSaveCustomList}
-            onDeleteList={handleDeleteCustomList}
-            onPracticeList={handlePracticeCustomList}
-            onNotify={showSettingToast}
-          />
+          <Suspense fallback={null}>
+            <ListsModal
+              lists={customLists}
+              activeSelection={poolSelection}
+              sessionSnapshots={sessionSnapshots}
+              initialDraft={listsModalDraft}
+              onClose={() => {
+                setListsModalOpen(false);
+                setListsModalDraft(null);
+              }}
+              onSaveList={handleSaveCustomList}
+              onDeleteList={handleDeleteCustomList}
+              onPracticeList={handlePracticeCustomList}
+              onNotify={showSettingToast}
+            />
+          </Suspense>
         )}
 
         {/* Personal Records Modal */}
         {recordsModalOpen && (
-          <RecordsModal
-            records={records}
-            onClose={() => setRecordsModalOpen(false)}
-            onClearRecords={() => {
-              setRecords(clearPersonalRecords());
-              setLastQuizRecordBadges([]);
-              setLastBlitzRecordBadges([]);
-              showToast('info', 'Personal records cleared', undefined, 2000);
-            }}
-          />
+          <Suspense fallback={null}>
+            <RecordsModal
+              records={records}
+              onClose={() => setRecordsModalOpen(false)}
+              onClearRecords={() => {
+                const cleared = clearPersonalRecords();
+                recordsRef.current = cleared;
+                setRecords(cleared);
+                setLastQuizRecordBadges([]);
+                setLastBlitzRecordBadges([]);
+                showToast('info', 'Personal records cleared', undefined, 2000);
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Settings, Accessibility & Backup Modal */}
         {settingsModalOpen && (
-          <BackupModal
-            colorblindMode={prefs.colorblindMode}
-            onToggleColorblindMode={() => {
-              const next = !prefs.colorblindMode;
-              updatePref('colorblindMode', next);
-              showSettingToast(
-                next ? 'Colorblind-safe palette enabled' : 'Standard cartographic palette enabled',
-              );
-            }}
-            syncQuizToSrs={prefs.syncQuizToSrs}
-            onToggleSyncQuizToSrs={() => {
-              const next = !prefs.syncQuizToSrs;
-              updatePref('syncQuizToSrs', next);
-              showSettingToast(
-                next ? 'Quiz results now sync to Learn SRS' : 'Quiz results no longer update SRS',
-              );
-            }}
-            showCapitalPins={prefs.showCapitalPins}
-            onToggleShowCapitalPins={() => {
-              const next = !prefs.showCapitalPins;
-              updatePref('showCapitalPins', next);
-              showSettingToast(
-                next ? 'Showing capital city pins on globe' : 'Hiding capital city pins',
-              );
-            }}
-            onImportSuccess={handleImportBackup}
-            onClose={() => setSettingsModalOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <BackupModal
+              theme={prefs.theme}
+              onToggleTheme={handleToggleTheme}
+              soundEnabled={prefs.soundEnabled}
+              onToggleSound={handleToggleSound}
+              colorblindMode={prefs.colorblindMode}
+              onToggleColorblindMode={() => {
+                const next = !prefs.colorblindMode;
+                updatePref('colorblindMode', next);
+                showSettingToast(
+                  next ? 'Colorblind-safe palette enabled' : 'Standard cartographic palette enabled',
+                );
+              }}
+              syncQuizToSrs={prefs.syncQuizToSrs}
+              onToggleSyncQuizToSrs={() => {
+                const next = !prefs.syncQuizToSrs;
+                updatePref('syncQuizToSrs', next);
+                showSettingToast(
+                  next ? 'Quiz results now sync to Learn SRS' : 'Quiz results no longer update SRS',
+                );
+              }}
+              showCapitalPins={prefs.showCapitalPins}
+              onToggleShowCapitalPins={() => {
+                const next = !prefs.showCapitalPins;
+                updatePref('showCapitalPins', next);
+                showSettingToast(
+                  next ? 'Showing capital city pins on globe' : 'Hiding capital city pins',
+                );
+              }}
+              onImportSuccess={handleImportBackup}
+              onClose={() => setSettingsModalOpen(false)}
+            />
+          </Suspense>
         )}
       </div>
 
-      {/* Crisp Spoiler-Free Hover Tooltip */}
+      {/* Crisp Spoiler-Free Hover Tooltip (positioned imperatively via translate3d) */}
       {tooltipContent && (
-        <div
-          className="globe-tooltip"
-          style={{
-            left: Math.min(window.innerWidth - 220, hoverInfo.clientX),
-            top: Math.max(40, hoverInfo.clientY),
-          }}
-        >
+        <div ref={tooltipRef} className="globe-tooltip">
           {tooltipContent.iso2 && <CountryFlag iso2={tooltipContent.iso2} size="xs" />}
           <span>{tooltipContent.label}</span>
           {tooltipContent.sub && (

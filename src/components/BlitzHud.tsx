@@ -14,6 +14,7 @@ import {
 import { CONTINENTS, type CountryMeta } from '../data/countries';
 import type { BlitzRecord } from '../game/records';
 import { formatTime, type BlitzDuration, type FeedbackMessage } from '../game/types';
+import { isCoarsePointer } from '../utils/browser';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
 import { CountryFlag } from './CountryFlag';
 
@@ -68,6 +69,7 @@ export function BlitzHud({
   const [inputValue, setInputValue] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [shake, setShake] = useState(false);
+  const [confirmGiveUp, setConfirmGiveUp] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const deferMatchTimerRef = useRef<number | null>(null);
 
@@ -102,8 +104,12 @@ export function BlitzHud({
 
   useEffect(() => {
     if (!finished) {
-      inputRef.current?.focus();
+      setConfirmGiveUp(false);
+      if (!isCoarsePointer()) {
+        inputRef.current?.focus();
+      }
     } else {
+      setConfirmGiveUp(false);
       clearDeferTimer();
     }
   }, [finished, duration]);
@@ -129,14 +135,23 @@ export function BlitzHud({
   const isUrgent = duration > 0 && remainingSeconds <= 30 && !finished;
   const pct = pool.length > 0 ? Math.round((foundIds.size / pool.length) * 100) : 0;
 
+  // Split localeCompare sort from foundIds grouping so typing a match doesn't re-sort 197 countries
+  const sortedByContinent = useMemo(() => {
+    return CONTINENTS.map((cont) => ({
+      continent: cont,
+      items: pool
+        .filter((c) => c.continent === cont)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    })).filter((g) => g.items.length > 0);
+  }, [pool]);
+
   const grouped = useMemo(() => {
-    return CONTINENTS.map((cont) => {
-      const items = pool.filter((c) => c.continent === cont).sort((a, b) => a.name.localeCompare(b.name));
-      const found = items.filter((c) => foundIds.has(c.id));
-      const missed = items.filter((c) => !foundIds.has(c.id));
-      return { continent: cont, items, found, missed };
-    }).filter((g) => g.items.length > 0);
-  }, [pool, foundIds]);
+    return sortedByContinent.map((g) => {
+      const found = g.items.filter((c) => foundIds.has(c.id));
+      const missed = g.items.filter((c) => !foundIds.has(c.id));
+      return { continent: g.continent, items: g.items, found, missed };
+    });
+  }, [sortedByContinent, foundIds]);
 
   return (
     <>
@@ -206,11 +221,12 @@ export function BlitzHud({
               <button
                 type="button"
                 className="btn"
+                aria-pressed={autoPan}
                 onClick={onToggleAutoPan}
                 title="Automatically rotate globe to each country you name"
                 style={{
                   borderColor: autoPan ? 'rgba(245, 166, 35, 0.45)' : undefined,
-                  color: autoPan ? '#fde3b4' : undefined,
+                  color: autoPan ? 'var(--text-gold-soft)' : undefined,
                 }}
               >
                 <Navigation size={14} />
@@ -220,6 +236,7 @@ export function BlitzHud({
               <button
                 type="button"
                 className="btn"
+                aria-expanded={drawerOpen}
                 onClick={() => setDrawerOpen((o) => !o)}
               >
                 <ListChecks size={14} />
@@ -227,15 +244,44 @@ export function BlitzHud({
               </button>
 
               {!finished ? (
-                <button
-                  type="button"
-                  className="btn btn-danger-soft"
-                  onClick={onGiveUp}
-                  disabled={foundIds.size === 0 && elapsedSeconds === 0}
-                >
-                  <Flag size={14} />
-                  <span>Give Up</span>
-                </button>
+                confirmGiveUp ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setConfirmGiveUp(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger-soft"
+                      onClick={() => {
+                        setConfirmGiveUp(false);
+                        onGiveUp();
+                      }}
+                    >
+                      <Flag size={14} />
+                      <span>Confirm Give Up</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-danger-soft"
+                    onClick={() => {
+                      if (foundIds.size > 0) {
+                        setConfirmGiveUp(true);
+                      } else {
+                        onGiveUp();
+                      }
+                    }}
+                    disabled={foundIds.size === 0 && elapsedSeconds === 0}
+                  >
+                    <Flag size={14} />
+                    <span>Give Up</span>
+                  </button>
+                )
               ) : (
                 <>
                   {pool.length - foundIds.size > 0 && (
@@ -276,7 +322,12 @@ export function BlitzHud({
         </div>
 
         {feedback && (
-          <div key={feedback.id} className={`feedback-toast glass-panel ${feedback.tone}`}>
+          <div
+            key={feedback.id}
+            className={`feedback-toast glass-panel ${feedback.tone}`}
+            role="status"
+            aria-live="polite"
+          >
             {feedback.tone === 'correct' && <CheckCircle2 size={16} />}
             {feedback.tone === 'wrong' && <XCircle size={16} />}
             <span>{feedback.title}</span>
@@ -410,7 +461,8 @@ export function BlitzHud({
               onChange={(e) => {
                 handleTypingValue(e.target.value);
               }}
-              placeholder="Type a country name (auto-matches as you type)..."
+              aria-label="Type a country name"
+              placeholder="Type a country name (auto-matches as you type)…"
               autoComplete="off"
               spellCheck={false}
             />

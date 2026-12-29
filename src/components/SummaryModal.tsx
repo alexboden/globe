@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { BookmarkPlus, Flame, MapPin, RotateCcw, Sparkles, Target, Trophy } from 'lucide-react';
 import { type CountryMeta } from '../data/countries';
 import type { QuizRecord } from '../game/records';
 import { formatTime, type QuizQuestionResult } from '../game/types';
+import { useDialogFocusTrap } from '../utils/useDialogFocusTrap';
 import { CountryFlag } from './CountryFlag';
 
 type ReviewFilter = 'not-first' | 'missed' | 'missed-or-third' | 'multi-try';
@@ -56,6 +57,9 @@ export function SummaryModal({
   onPracticeCountries,
   onSaveAsList,
 }: SummaryModalProps) {
+  const panelRef = useRef<HTMLElement | null>(null);
+  useDialogFocusTrap(panelRef);
+
   const accuracy = totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
 
   const { missed, notFirstTry, missedOrThird, multiTry } = useMemo(() => {
@@ -127,7 +131,13 @@ export function SummaryModal({
     activeOption.id !== 'missed';
 
   return (
-    <aside className="summary-panel glass-panel hud-interactive" aria-label="Round summary">
+    <aside
+      ref={panelRef}
+      tabIndex={-1}
+      className="summary-panel glass-panel hud-interactive"
+      role="dialog"
+      aria-label="Round summary"
+    >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div className="brand-mark" style={{ width: 34, height: 34 }}>
           <Trophy size={18} />
@@ -174,7 +184,7 @@ export function SummaryModal({
           {bestStreak > 0 && ` · Streak ${bestStreak}`}
         </span>
         {personalBest ? (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#fde3b4' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-gold-soft)' }}>
             <Trophy size={12} /> Best: {personalBest.bestAccuracy}% · {personalBest.bestScore} pts
           </span>
         ) : (
@@ -206,7 +216,7 @@ export function SummaryModal({
                 fontWeight: 600,
                 textTransform: 'uppercase',
                 letterSpacing: '0.08em',
-                color: missed.length > 0 ? '#fca5a5' : '#fde047',
+                color: missed.length > 0 ? 'var(--text-danger)' : 'var(--text-warning)',
               }}
             >
               {activeOption?.label}
@@ -250,7 +260,7 @@ export function SummaryModal({
             borderRadius: 'var(--radius-md)',
             background: 'var(--accent-emerald-soft)',
             border: '1px solid rgba(25, 184, 121, 0.35)',
-            color: '#a7f3d0',
+            color: 'var(--text-success)',
             fontSize: 13.5,
             fontWeight: 500,
           }}
