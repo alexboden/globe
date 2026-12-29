@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BlitzHud } from './components/BlitzHud';
+import { BackupModal } from './components/BackupModal';
+import { BlitzHud, type BlitzAutoMatchResult } from './components/BlitzHud';
+import { BordersHud } from './components/BordersHud';
+import { CountryFlag } from './components/CountryFlag';
+import { DailyHud } from './components/DailyHud';
 import { ExploreHud } from './components/ExploreHud';
-import {
-  FactCard,
-  pickRandomCountryFact,
-  type ActiveCountryFact,
-} from './components/FactCard';
+import { FactCard, type ActiveCountryFact } from './components/FactCard';
 import { GlobeControls } from './components/GlobeControls';
 import {
   LearnHud,
@@ -17,11 +17,13 @@ import { QuizHud } from './components/QuizHud';
 import { RecordsModal } from './components/RecordsModal';
 import { SummaryModal } from './components/SummaryModal';
 import { TopBar } from './components/TopBar';
+import { getCapitalCoord } from './data/capitalCoords';
 import {
   COUNTRIES,
   COUNTRY_BY_ID,
   isCapitalMatch,
   isCountryMatch,
+  isPrefixOfAnotherUnfoundCountry,
   iso2ToFlag,
   matchCountryExact,
   matchCountryFuzzy,
@@ -32,12 +34,19 @@ import {
   featureToExploreEntity,
   type ExploreEntity,
 } from './data/countryInfo';
+import { pickRandomCountryFactAsync } from './data/factsLoader';
+import { decodeSharedListParam, type GlobeBackupPayload } from './game/backup';
 import {
   computeCameraForCountries,
   loadCustomLists,
   saveCustomLists,
   type CustomList,
 } from './game/customLists';
+import {
+  loadPreferences,
+  savePreferences,
+  type UserPreferences,
+} from './game/preferences';
 import {
   clearPersonalRecords,
   getBlitzRecordKey,
@@ -46,6 +55,7 @@ import {
   recordBlitzCompletion,
   recordQuizCompletion,
   type PersonalRecordsStore,
+  type QuizMode,
 } from './game/records';
 import {
   applySrsReview,
@@ -55,19 +65,23 @@ import {
   formatTimeUntilReview,
   getDueCountries,
   getMasteryTier,
+  getStudyStreakSummary,
+  getTroubleSpotCountries,
   isCardDue,
   loadSrsStore,
+  loadStudyActivity,
   markCountryAsKnown,
   pickDrillKnownBatch,
   pickNextEndlessCard,
   pickNextLearnBatch,
   pickSnowballMixCountries,
   qualityFromAttempt,
+  recordStudyReview,
   type DrillFilter,
   type EndlessPickReason,
-  type LearnBatchSize,
-  type LearnRecallStyle,
+  type LearnTrack,
   type SrsStore,
+  type StudyActivityStore,
   type SubregionCluster,
 } from './game/srs';
 import {
@@ -78,24 +92,36 @@ import {
   isCustomListSelection,
   shuffleArray,
   type BlitzDuration,
+  type BordersSubMode,
   type CapitalsSubMode,
   type FeedbackMessage,
+  type FlagsSubMode,
   type GameMode,
   type PoolSelection,
   type QuizQuestionResult,
   type RoundLength,
 } from './game/types';
 import { GlobeCanvas, type GlobeCanvasHandle } from './globe/GlobeCanvas';
-import type { CountryState, GlobeHoverEvent, GlobeTheme } from './globe/GlobeEngine';
+import type {
+  CapitalPinData,
+  CountryState,
+  GlobeHoverEvent,
+} from './globe/GlobeEngine';
 import {
   compassDirection,
   geoDistanceKm,
   getWorldGeoDataset,
   type GlobeFeature,
 } from './globe/geoData';
+import { useBordersSession } from './hooks/useBordersSession';
+import { useDailySession } from './hooks/useDailySession';
 import { sfx } from './utils/sound';
 
 const MAX_PINPOINT_ATTEMPTS = 3;
+
+function isQuizMode(m: GameMode): m is QuizMode {
+  return m === 'pinpoint' || m === 'identify' || m === 'capitals' || m === 'flags';
+}
 
 export default function App() {
   const globeRef = useRef<GlobeCanvasHandle | null>(null);
@@ -105,7 +131,35 @@ export default function App() {
 
   const dataset = useMemo(() => getWorldGeoDataset(), []);
 
-  // Global settings & custom lists
+  // Persisted User Preferences
+  const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
+  useEffect(() => {
+    savePreferences(prefs);
+  }, [prefs]);
+
+  const updatePref = useCallback(
+    <K extends keyof UserPreferences>(key: K, value: UserPreferences[K]) => {
+      setPrefs((prev) => ({ ...prev, [key]: value }));
+    },
+    [],
+  );
+
+  // Periodic wall-clock tick so SRS due counts & review forecasts refresh while tab stays open
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const refresh = () => setNowMs(Date.now());
+    const id = window.setInterval(refresh, 60_000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  // Global mode, custom lists & modals
   const [mode, setMode] = useState<GameMode>('learn');
   const [customLists, setCustomLists] = useState<CustomList[]>(() => loadCustomLists());
   const [poolSelection, setPoolSelection] = useState<PoolSelection>('World');
@@ -116,18 +170,12 @@ export default function App() {
   } | null>(null);
   const [records, setRecords] = useState<PersonalRecordsStore>(() => loadPersonalRecords());
   const [recordsModalOpen, setRecordsModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [lastQuizRecordBadges, setLastQuizRecordBadges] = useState<string[]>([]);
   const [lastBlitzRecordBadges, setLastBlitzRecordBadges] = useState<string[]>([]);
   const [isCustomDrillRound, setIsCustomDrillRound] = useState(false);
   const quizRecordedRef = useRef(false);
   const blitzRecordedRef = useRef(false);
-
-  const [theme, setTheme] = useState<GlobeTheme>('oceanic');
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [showMicrostateDots, setShowMicrostateDots] = useState(true);
-  const [showWaterLabels, setShowWaterLabels] = useState(true);
-  const [capitalsSubMode, setCapitalsSubMode] = useState<CapitalsSubMode>('name-capital');
-  const [roundLength, setRoundLength] = useState<RoundLength>(10);
 
   // Hover state for tooltip
   const [hoverInfo, setHoverInfo] = useState<GlobeHoverEvent>({
@@ -136,7 +184,7 @@ export default function App() {
     clientY: 0,
   });
 
-  // Shared feedback toast, setting change toast, & post-guess country fact card
+  // Shared feedback toast, setting toast, & lazy-loaded country fact card
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
   const [settingToast, setSettingToast] = useState<{ id: number; text: string } | null>(null);
   const settingToastTimerRef = useRef<number | null>(null);
@@ -144,7 +192,7 @@ export default function App() {
   const [activeFact, setActiveFact] = useState<ActiveCountryFact | null>(null);
   const factIdRef = useRef(1);
 
-  // ==================== QUIZ STATE (Pinpoint / Identify / Capitals) ====================
+  // ==================== QUIZ STATE (Pinpoint / Identify / Capitals / Flags) ====================
   const [queue, setQueue] = useState<CountryMeta[]>([]);
   const [qIndex, setQIndex] = useState(0);
   const [results, setResults] = useState<QuizQuestionResult[]>([]);
@@ -160,27 +208,36 @@ export default function App() {
   const [quizElapsed, setQuizElapsed] = useState(0);
 
   // ==================== BLITZ / NAME ALL STATE ====================
-  const [blitzDuration, setBlitzDuration] = useState<BlitzDuration>(0);
   const [blitzFoundIds, setBlitzFoundIds] = useState<Set<string>>(() => new Set());
   const [blitzStarted, setBlitzStarted] = useState(false);
   const [blitzElapsed, setBlitzElapsed] = useState(0);
   const [blitzFinished, setBlitzFinished] = useState(false);
-  const [blitzAutoPan, setBlitzAutoPan] = useState(true);
 
   // ==================== EXPLORE STATE ====================
   const [exploreEntity, setExploreEntity] = useState<ExploreEntity | null>(null);
-  const [exploreLabelsEnabled, setExploreLabelsEnabled] = useState(true);
 
-  // ==================== LEARN / SPACED REPETITION STATE ====================
-  const [srsStore, setSrsStore] = useState<SrsStore>(() => loadSrsStore());
-  const srsStoreRef = useRef(srsStore);
-  srsStoreRef.current = srsStore;
+  // ==================== MULTI-TRACK LEARN / SRS STATE ====================
+  const [srsStores, setSrsStores] = useState<Record<LearnTrack, SrsStore>>(() => ({
+    countries: loadSrsStore('countries'),
+    capitals: loadSrsStore('capitals'),
+    flags: loadSrsStore('flags'),
+  }));
+  const srsStoresRef = useRef(srsStores);
+  srsStoresRef.current = srsStores;
+
+  const learnTrack = prefs.learnTrack;
+  const learnTrackRef = useRef<LearnTrack>(learnTrack);
+  learnTrackRef.current = learnTrack;
+  const activeSrsStore = srsStores[learnTrack];
+
+  const [studyActivity, setStudyActivity] = useState<StudyActivityStore>(() => loadStudyActivity());
+  const studyStreak = useMemo(
+    () => getStudyStreakSummary(studyActivity, nowMs),
+    [studyActivity, nowMs],
+  );
+
   const lastLearnBatchIdsRef = useRef<Set<string>>(new Set());
   const [learnPhase, setLearnPhase] = useState<LearnPhase>('hub');
-  const [learnRecallStyle, setLearnRecallStyle] = useState<LearnRecallStyle>('mixed');
-  const [learnBatchSize, setLearnBatchSize] = useState<LearnBatchSize>(5);
-  const [learnSnowballMix, setLearnSnowballMix] = useState<boolean>(true);
-  const [learnDrillFilter, setLearnDrillFilter] = useState<DrillFilter>('all-learned');
   const [learnSessionKind, setLearnSessionKind] = useState<
     'lesson' | 'snowball' | 'review' | 'drill' | 'endless'
   >('lesson');
@@ -231,7 +288,7 @@ export default function App() {
     saveCustomLists(customLists);
   }, [customLists]);
 
-  // Track mobile virtual keyboard height so the bottom typing dock floats smoothly above it
+  // Track mobile virtual keyboard height so bottom typing dock floats cleanly above it
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
@@ -303,35 +360,86 @@ export default function App() {
   }, []);
 
   const showCountryFact = useCallback((country: CountryMeta) => {
-    const fact = pickRandomCountryFact(country.iso2);
-    if (!fact) return;
-    setActiveFact({
-      id: ++factIdRef.current,
-      country,
-      fact,
+    const reqId = ++factIdRef.current;
+    void pickRandomCountryFactAsync(country.iso2).then((fact) => {
+      if (!fact || factIdRef.current !== reqId) return;
+      setActiveFact({ id: reqId, country, fact });
     });
   }, []);
 
   const cycleActiveFact = useCallback(() => {
     setActiveFact((prev) => {
       if (!prev) return null;
-      const nextFact = pickRandomCountryFact(prev.country.iso2, prev.fact.text);
-      if (!nextFact) return prev;
-      return {
-        id: ++factIdRef.current,
-        country: prev.country,
-        fact: nextFact,
-      };
+      const targetCountry = prev.country;
+      const avoidText = prev.fact.text;
+      const reqId = ++factIdRef.current;
+      void pickRandomCountryFactAsync(targetCountry.iso2, avoidText).then((nextFact) => {
+        if (!nextFact || factIdRef.current !== reqId) return;
+        setActiveFact({ id: reqId, country: targetCountry, fact: nextFact });
+      });
+      return prev;
     });
+  }, []);
+
+  // Modular Borders & Daily sessions
+  const borders = useBordersSession({
+    dataset,
+    globeRef,
+    showToast,
+    showCountryFact,
+  });
+
+  const daily = useDailySession({
+    dataset,
+    globeRef,
+    showToast,
+    showCountryFact,
+  });
+
+  // Import shared practice list from ?list=... URL parameter on initial mount
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sharedParam = params.get('list');
+    if (sharedParam) {
+      const decoded = decodeSharedListParam(sharedParam);
+      if (decoded) {
+        setCustomLists((prev) => {
+          const existing = prev.find(
+            (l) =>
+              l.name === decoded.name &&
+              l.countryIds.length === decoded.countryIds.length &&
+              l.countryIds.every((id, i) => id === decoded.countryIds[i]),
+          );
+          const listToUse = existing ?? decoded;
+          setPoolSelection(`list:${listToUse.id}`);
+          const cam = computeCameraForCountries(
+            getPoolForSelection(`list:${listToUse.id}`, existing ? prev : [decoded, ...prev]),
+            dataset,
+          );
+          setTimeout(() => globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 780), 80);
+          return existing ? prev : [decoded, ...prev];
+        });
+        showSettingToast(`Imported shared list "${decoded.name}" (${decoded.countryIds.length})`, 3200);
+      }
+      params.delete('list');
+      const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      return;
+    }
+
+    const preset = REGION_CAMERA_PRESETS.World;
+    setTimeout(() => globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750), 60);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Initialize / restart a quiz round
   const startQuizRound = useCallback(
     (
-      nextMode: GameMode,
+      nextMode: QuizMode,
       nextSel: PoolSelection,
       nextRoundLen: RoundLength,
       nextCapSub: CapitalsSubMode,
+      nextFlagSub: FlagsSubMode = prefs.flagsSubMode,
       listsOverride: CustomList[] = customLists,
       customPool?: CountryMeta[],
     ) => {
@@ -361,10 +469,10 @@ export default function App() {
       setIsCustomDrillRound(Boolean(customPool));
       quizRecordedRef.current = false;
 
-      // Frame the globe appropriately for the first question
       if (nextQueue.length > 0) {
         const shouldFocusTarget =
-          nextMode === 'identify' || (nextMode === 'capitals' && nextCapSub === 'name-capital');
+          nextMode === 'identify' ||
+          (nextMode === 'capitals' && nextCapSub === 'name-capital');
         if (shouldFocusTarget) {
           setTimeout(() => globeRef.current?.flyToCountry(nextQueue[0].id, 800), 60);
         } else {
@@ -374,18 +482,19 @@ export default function App() {
           setTimeout(() => globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750), 60);
         }
       }
+      void nextFlagSub;
     },
-    [clearTimers, customLists, dataset, getCameraForSelection],
+    [clearTimers, customLists, dataset, getCameraForSelection, prefs.flagsSubMode],
   );
 
   // Initialize / restart Blitz mode
   const resetBlitz = useCallback(
     (
       nextSel: PoolSelection = poolSelection,
-      nextDuration: BlitzDuration = blitzDuration,
+      nextDuration: BlitzDuration = prefs.blitzDuration,
       listsOverride: CustomList[] = customLists,
     ) => {
-      setBlitzDuration(nextDuration);
+      if (nextDuration !== prefs.blitzDuration) updatePref('blitzDuration', nextDuration);
       setBlitzFoundIds(new Set());
       setBlitzStarted(false);
       setBlitzElapsed(0);
@@ -397,15 +506,8 @@ export default function App() {
       const preset = getCameraForSelection(nextSel, listsOverride);
       setTimeout(() => globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750), 50);
     },
-    [poolSelection, blitzDuration, customLists, getCameraForSelection],
+    [poolSelection, prefs.blitzDuration, customLists, getCameraForSelection, updatePref],
   );
-
-  // Frame the globe on initial mount (defaults to Learn mode)
-  useEffect(() => {
-    const preset = REGION_CAMERA_PRESETS.World;
-    setTimeout(() => globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750), 60);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Blitz timer interval
   useEffect(() => {
@@ -413,26 +515,26 @@ export default function App() {
     const id = window.setInterval(() => {
       setBlitzElapsed((prev) => {
         const next = prev + 1;
-        if (blitzDuration > 0 && next >= blitzDuration) {
+        if (prefs.blitzDuration > 0 && next >= prefs.blitzDuration) {
           setBlitzFinished(true);
           sfx.playComplete();
-          return blitzDuration;
+          return prefs.blitzDuration;
         }
         return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [mode, blitzStarted, blitzFinished, blitzDuration]);
+  }, [mode, blitzStarted, blitzFinished, prefs.blitzDuration]);
 
   // Sync sound setting
   useEffect(() => {
-    sfx.enabled = soundEnabled;
-  }, [soundEnabled]);
+    sfx.enabled = prefs.soundEnabled;
+  }, [prefs.soundEnabled]);
 
   // Persist Quiz Personal Record when a standard/list round completes
   useEffect(() => {
     if (!quizComplete || quizRecordedRef.current) return;
-    if (mode !== 'pinpoint' && mode !== 'identify' && mode !== 'capitals') return;
+    if (!isQuizMode(mode)) return;
     if (results.length === 0 || isCustomDrillRound) return;
 
     quizRecordedRef.current = true;
@@ -442,10 +544,11 @@ export default function App() {
     setRecords((prev) => {
       const outcome = recordQuizCompletion(prev, {
         mode,
-        capitalsSubMode: mode === 'capitals' ? capitalsSubMode : undefined,
+        capitalsSubMode: mode === 'capitals' ? prefs.capitalsSubMode : undefined,
+        flagsSubMode: mode === 'flags' ? prefs.flagsSubMode : undefined,
         selection: poolSelection,
         selectionLabel,
-        roundLength,
+        roundLength: prefs.roundLength,
         score,
         correctCount,
         firstTryCount,
@@ -461,10 +564,11 @@ export default function App() {
     mode,
     results,
     isCustomDrillRound,
-    capitalsSubMode,
+    prefs.capitalsSubMode,
+    prefs.flagsSubMode,
     poolSelection,
     selectionLabel,
-    roundLength,
+    prefs.roundLength,
     score,
     bestStreak,
     quizElapsed,
@@ -480,7 +584,7 @@ export default function App() {
       const outcome = recordBlitzCompletion(prev, {
         selection: poolSelection,
         selectionLabel,
-        duration: blitzDuration,
+        duration: prefs.blitzDuration,
         foundCount: blitzFoundIds.size,
         totalCount: pool.length,
         elapsedSeconds: blitzElapsed,
@@ -495,23 +599,54 @@ export default function App() {
     pool.length,
     poolSelection,
     selectionLabel,
-    blitzDuration,
+    prefs.blitzDuration,
     blitzElapsed,
   ]);
+
+  // Helper to apply an SRS update to any track + log daily study activity
+  const logSrsReview = useCallback(
+    (track: LearnTrack, countryId: string, correct: boolean, attempts: number, usedHint: boolean) => {
+      const quality = qualityFromAttempt(correct, attempts, usedHint);
+      const { store, card } = applySrsReview(
+        srsStoresRef.current[track],
+        countryId,
+        quality,
+        Date.now(),
+        track,
+      );
+      srsStoresRef.current = { ...srsStoresRef.current, [track]: store };
+      setSrsStores(srsStoresRef.current);
+      setStudyActivity((prev) => recordStudyReview(prev, 1));
+      setNowMs(Date.now());
+      return card;
+    },
+    [],
+  );
 
   // Handle Mode switch
   const handleModeChange = useCallback(
     (nextMode: GameMode) => {
       if (nextMode === mode) return;
       clearTimers();
+      daily.clearDailyTimer();
       setMode(nextMode);
       setFeedback(null);
       setActiveFact(null);
 
-      if (nextMode === 'pinpoint' || nextMode === 'identify' || nextMode === 'capitals') {
-        startQuizRound(nextMode, poolSelection, roundLength, capitalsSubMode);
+      if (isQuizMode(nextMode)) {
+        startQuizRound(
+          nextMode,
+          poolSelection,
+          prefs.roundLength,
+          prefs.capitalsSubMode,
+          prefs.flagsSubMode,
+        );
       } else if (nextMode === 'blitz') {
-        resetBlitz(poolSelection, blitzDuration);
+        resetBlitz(poolSelection, prefs.blitzDuration);
+      } else if (nextMode === 'borders') {
+        borders.startBordersRound(prefs.bordersSubMode, pool);
+      } else if (nextMode === 'daily') {
+        daily.startDailySession(false);
       } else if (nextMode === 'learn') {
         setLearnPhase('hub');
         setLearnActiveCluster(null);
@@ -526,13 +661,18 @@ export default function App() {
     [
       mode,
       poolSelection,
-      roundLength,
-      capitalsSubMode,
-      blitzDuration,
+      prefs.roundLength,
+      prefs.capitalsSubMode,
+      prefs.flagsSubMode,
+      prefs.blitzDuration,
+      prefs.bordersSubMode,
+      pool,
       customLists,
       clearTimers,
       startQuizRound,
       resetBlitz,
+      borders,
+      daily,
       getCameraForSelection,
     ],
   );
@@ -541,18 +681,26 @@ export default function App() {
   const handleSelectionChange = useCallback(
     (nextSel: PoolSelection, listsOverride: CustomList[] = customLists) => {
       setPoolSelection(nextSel);
-      // When switching to a custom list, default to practicing 'all' countries in that list if <= 30
       const nextPool = getPoolForSelection(nextSel, listsOverride);
-      const effectiveLen =
-        isCustomListSelection(nextSel) && nextPool.length <= 30 ? 'all' : roundLength;
-      if (effectiveLen !== roundLength && isCustomListSelection(nextSel)) {
-        setRoundLength(effectiveLen);
+      const effectiveLen: RoundLength =
+        isCustomListSelection(nextSel) && nextPool.length <= 30 ? 'all' : prefs.roundLength;
+      if (effectiveLen !== prefs.roundLength && isCustomListSelection(nextSel)) {
+        updatePref('roundLength', effectiveLen);
       }
 
-      if (mode === 'pinpoint' || mode === 'identify' || mode === 'capitals') {
-        startQuizRound(mode, nextSel, effectiveLen, capitalsSubMode, listsOverride);
+      if (isQuizMode(mode)) {
+        startQuizRound(
+          mode,
+          nextSel,
+          effectiveLen,
+          prefs.capitalsSubMode,
+          prefs.flagsSubMode,
+          listsOverride,
+        );
       } else if (mode === 'blitz') {
-        resetBlitz(nextSel, blitzDuration, listsOverride);
+        resetBlitz(nextSel, prefs.blitzDuration, listsOverride);
+      } else if (mode === 'borders') {
+        borders.startBordersRound(prefs.bordersSubMode, nextPool);
       } else if (mode === 'learn') {
         clearTimers();
         setLearnPhase('hub');
@@ -567,32 +715,53 @@ export default function App() {
     },
     [
       mode,
-      roundLength,
-      capitalsSubMode,
-      blitzDuration,
+      prefs.roundLength,
+      prefs.capitalsSubMode,
+      prefs.flagsSubMode,
+      prefs.blitzDuration,
+      prefs.bordersSubMode,
       customLists,
+      clearTimers,
       startQuizRound,
       resetBlitz,
+      borders,
       getCameraForSelection,
+      updatePref,
     ],
   );
 
   const handleCapitalsSubModeChange = useCallback(
     (sub: CapitalsSubMode) => {
-      setCapitalsSubMode(sub);
-      startQuizRound('capitals', poolSelection, roundLength, sub);
+      updatePref('capitalsSubMode', sub);
+      startQuizRound('capitals', poolSelection, prefs.roundLength, sub, prefs.flagsSubMode);
     },
-    [poolSelection, roundLength, startQuizRound],
+    [poolSelection, prefs.roundLength, prefs.flagsSubMode, startQuizRound, updatePref],
+  );
+
+  const handleFlagsSubModeChange = useCallback(
+    (sub: FlagsSubMode) => {
+      updatePref('flagsSubMode', sub);
+      startQuizRound('flags', poolSelection, prefs.roundLength, prefs.capitalsSubMode, sub);
+    },
+    [poolSelection, prefs.roundLength, prefs.capitalsSubMode, startQuizRound, updatePref],
+  );
+
+  const handleBordersSubModeChange = useCallback(
+    (sub: BordersSubMode) => {
+      updatePref('bordersSubMode', sub);
+      borders.startBordersRound(sub, pool);
+    },
+    [borders, pool, updatePref],
   );
 
   const handleRoundLengthChange = useCallback(
     (len: RoundLength) => {
-      setRoundLength(len);
-      if (mode === 'pinpoint' || mode === 'identify' || mode === 'capitals') {
-        startQuizRound(mode, poolSelection, len, capitalsSubMode);
+      updatePref('roundLength', len);
+      if (isQuizMode(mode)) {
+        startQuizRound(mode, poolSelection, len, prefs.capitalsSubMode, prefs.flagsSubMode);
       }
     },
-    [mode, poolSelection, capitalsSubMode, startQuizRound],
+    [mode, poolSelection, prefs.capitalsSubMode, prefs.flagsSubMode, startQuizRound, updatePref],
   );
 
   // ==================== CUSTOM LISTS ACTIONS ====================
@@ -626,12 +795,12 @@ export default function App() {
   const handlePracticeCustomList = useCallback(
     (
       listId: string,
-      targetMode?: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals' | 'blitz'>,
+      targetMode?: Extract<GameMode, 'learn' | 'pinpoint' | 'identify' | 'capitals' | 'flags' | 'blitz'>,
       savedList?: CustomList,
     ) => {
       const nextSel: PoolSelection = `list:${listId}`;
       const nextMode =
-        targetMode ?? (mode === 'explore' || mode === 'learn' ? 'pinpoint' : mode);
+        targetMode ?? (mode === 'explore' || mode === 'borders' || mode === 'daily' ? 'pinpoint' : mode);
       const nextLists = savedList
         ? customLists.some((l) => l.id === savedList.id)
           ? customLists.map((l) => (l.id === savedList.id ? savedList : l))
@@ -639,19 +808,45 @@ export default function App() {
         : customLists;
       const list = nextLists.find((l) => l.id === listId);
       const nextLen: RoundLength =
-        list && list.countryIds.length <= 30 ? 'all' : roundLength;
+        list && list.countryIds.length <= 30 ? 'all' : prefs.roundLength;
 
       setPoolSelection(nextSel);
       setMode(nextMode);
-      if (nextLen !== roundLength) setRoundLength(nextLen);
+      if (nextLen !== prefs.roundLength) updatePref('roundLength', nextLen);
 
       if (nextMode === 'blitz') {
-        resetBlitz(nextSel, blitzDuration, nextLists);
-      } else {
-        startQuizRound(nextMode, nextSel, nextLen, capitalsSubMode, nextLists);
+        resetBlitz(nextSel, prefs.blitzDuration, nextLists);
+      } else if (nextMode === 'learn') {
+        clearTimers();
+        setLearnPhase('hub');
+        setLearnActiveCluster(null);
+        setEndlessIntroCountry(null);
+        const preset = getCameraForSelection(nextSel, nextLists);
+        globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 750);
+      } else if (isQuizMode(nextMode)) {
+        startQuizRound(
+          nextMode,
+          nextSel,
+          nextLen,
+          prefs.capitalsSubMode,
+          prefs.flagsSubMode,
+          nextLists,
+        );
       }
     },
-    [mode, customLists, roundLength, blitzDuration, capitalsSubMode, resetBlitz, startQuizRound],
+    [
+      mode,
+      customLists,
+      prefs.roundLength,
+      prefs.blitzDuration,
+      prefs.capitalsSubMode,
+      prefs.flagsSubMode,
+      clearTimers,
+      getCameraForSelection,
+      resetBlitz,
+      startQuizRound,
+      updatePref,
+    ],
   );
 
   const handleToggleCountryInList = useCallback(
@@ -677,11 +872,20 @@ export default function App() {
     [showToast],
   );
 
-  // Build contextual session snapshots for ListsModal ("Capture from current mode")
+  // Build contextual session snapshots for ListsModal ("Capture from current mode" + SRS Trouble Spots)
   const sessionSnapshots = useMemo<SessionSnapshot[]>(() => {
     const snaps: SessionSnapshot[] = [];
 
-    if (mode === 'pinpoint' || mode === 'identify' || mode === 'capitals') {
+    const trouble = getTroubleSpotCountries(COUNTRIES, activeSrsStore, 20);
+    if (trouble.length > 0) {
+      snaps.push({
+        label: `SRS Trouble Spots (${learnTrack})`,
+        countryIds: trouble.map((c) => c.id),
+        suggestedName: `Trouble Spots (${trouble.length})`,
+      });
+    }
+
+    if (isQuizMode(mode)) {
       const missedIds = results.filter((r) => !r.correct).map((r) => r.country.id);
       const notFirstTryIds = results
         .filter((r) => !r.correct || r.attempts > 1)
@@ -743,7 +947,18 @@ export default function App() {
     }
 
     return snaps;
-  }, [mode, results, queue, selectionLabel, pool, blitzFoundIds, blitzFinished, exploreEntity]);
+  }, [
+    activeSrsStore,
+    learnTrack,
+    mode,
+    results,
+    queue,
+    selectionLabel,
+    pool,
+    blitzFoundIds,
+    blitzFinished,
+    exploreEntity,
+  ]);
 
   // Advance to the next quiz question or finish round
   const advanceQuiz = useCallback(() => {
@@ -767,7 +982,8 @@ export default function App() {
 
     const nextTarget = queue[nextIdx];
     const shouldFocusTarget =
-      mode === 'identify' || (mode === 'capitals' && capitalsSubMode === 'name-capital');
+      mode === 'identify' ||
+      (mode === 'capitals' && prefs.capitalsSubMode === 'name-capital');
     if (shouldFocusTarget && nextTarget) {
       globeRef.current?.flyToCountry(nextTarget.id, 780);
     }
@@ -779,11 +995,11 @@ export default function App() {
     poolSelection,
     customLists,
     mode,
-    capitalsSubMode,
+    prefs.capitalsSubMode,
     getCameraForSelection,
   ]);
 
-  // Record a quiz outcome (solved or missed)
+  // Record a quiz outcome (solved or missed) + optional SRS cross-sync
   const resolveQuestion = useCallback(
     (correct: boolean, attempts: number, usedHint: boolean, autoAdvance: boolean) => {
       if (!currentTarget) return;
@@ -798,6 +1014,12 @@ export default function App() {
       setLastWasCorrect(correct);
       showCountryFact(currentTarget);
 
+      if (prefs.syncQuizToSrs && isQuizMode(mode)) {
+        const track: LearnTrack =
+          mode === 'capitals' ? 'capitals' : mode === 'flags' ? 'flags' : 'countries';
+        logSrsReview(track, currentTarget.id, correct, attempts, usedHint);
+      }
+
       if (correct) {
         const nextStreak = streak + 1;
         setStreak(nextStreak);
@@ -807,6 +1029,10 @@ export default function App() {
         const streakBonus = Math.min(50, (nextStreak - 1) * 10);
         setScore((s) => s + basePts + streakBonus);
         sfx.playCorrect(nextStreak);
+
+        if (mode === 'flags' && prefs.flagsSubMode === 'name-country') {
+          globeRef.current?.flyToCountry(currentTarget.id, 700);
+        }
 
         if (autoAdvance) {
           clearTimers();
@@ -820,7 +1046,17 @@ export default function App() {
         globeRef.current?.flyToCountry(currentTarget.id, 820);
       }
     },
-    [currentTarget, streak, clearTimers, advanceQuiz, showCountryFact],
+    [
+      currentTarget,
+      streak,
+      mode,
+      prefs.syncQuizToSrs,
+      prefs.flagsSubMode,
+      logSrsReview,
+      clearTimers,
+      advanceQuiz,
+      showCountryFact,
+    ],
   );
 
   // ==================== LEARN / SPACED REPETITION HANDLERS ====================
@@ -836,7 +1072,8 @@ export default function App() {
         return;
       }
 
-      const store = srsStoreRef.current;
+      const track = learnTrackRef.current;
+      const store = srsStoresRef.current[track];
       let q: {
         stepId: string;
         country: CountryMeta;
@@ -844,14 +1081,14 @@ export default function App() {
         stepMode: 'pinpoint' | 'identify';
       }[] = [];
 
-      if (learnRecallStyle === 'pinpoint') {
+      if (prefs.learnRecallStyle === 'pinpoint') {
         q = shuffleArray(countries).map((c) => ({
           stepId: `${c.id}:pinpoint`,
           country: c,
           isRequeue: false,
           stepMode: 'pinpoint' as const,
         }));
-      } else if (learnRecallStyle === 'identify') {
+      } else if (prefs.learnRecallStyle === 'identify') {
         q = shuffleArray(countries).map((c) => ({
           stepId: `${c.id}:identify`,
           country: c,
@@ -859,8 +1096,6 @@ export default function App() {
           stepMode: 'identify' as const,
         }));
       } else if (kind === 'lesson') {
-        // Two-stage mastery for fresh guided lessons:
-        // Stage 1: Pinpoint each country on the globe -> Stage 2: Globe flies to each country and asks you to name it!
         const stage1 = shuffleArray(countries).map((c) => ({
           stepId: `${c.id}:pinpoint`,
           country: c,
@@ -875,8 +1110,6 @@ export default function App() {
         }));
         q = [...stage1, ...stage2];
       } else {
-        // Snowball / Review / Drill in Mix mode: combine both Pinpoint and Name It (Identify),
-        // favoring Identify for Familiar+ (box >= 2) while guaranteeing at least half are Name It!
         const shuffled = shuffleArray(countries);
         const identifyIds = new Set<string>();
         for (const c of shuffled) {
@@ -930,23 +1163,21 @@ export default function App() {
       });
 
       const first = q[0];
-      if (first.stepMode === 'identify') {
+      if (first.stepMode === 'identify' && track !== 'flags') {
         setTimeout(() => globeRef.current?.flyToCountry(first.country.id, 780), 50);
       } else {
         const cam = computeCameraForCountries(countries, dataset);
         setTimeout(() => globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 760), 50);
       }
     },
-    [clearTimers, learnRecallStyle, dataset],
+    [clearTimers, prefs.learnRecallStyle, dataset],
   );
 
   const startLearnLesson = useCallback(
     (cluster?: SubregionCluster) => {
       clearTimers();
-      const latestStore = srsStoreRef.current;
+      const latestStore = srsStoresRef.current[learnTrackRef.current];
 
-      // If continuing without an explicit cluster click, only stay inside learnActiveCluster
-      // while it still has unseen countries; otherwise advance cleanly to the full active pool!
       const effectiveCluster =
         cluster ??
         (learnActiveCluster &&
@@ -960,11 +1191,11 @@ export default function App() {
       if (sourcePool.length === 0) return;
 
       const effectiveBatchCount =
-        learnBatchSize === 'all'
+        prefs.learnBatchSize === 'all'
           ? effectiveCluster
             ? effectiveCluster.countries.length
             : 20
-          : learnBatchSize;
+          : prefs.learnBatchSize;
 
       const batch = pickNextLearnBatch(
         sourcePool,
@@ -995,14 +1226,14 @@ export default function App() {
         setTimeout(() => globeRef.current?.flyToCountry(batch[0].id, 780), 50);
       }
     },
-    [clearTimers, learnActiveCluster, learnBatchSize, pool, dataset, selectionLabel],
+    [clearTimers, learnActiveCluster, prefs.learnBatchSize, pool, dataset, selectionLabel],
   );
 
   const startLearnDueReview = useCallback(
     (cluster?: SubregionCluster) => {
       const sourcePool = cluster ? cluster.countries : pool;
-      const allDue = getDueCountries(sourcePool, srsStoreRef.current);
-      const due = learnBatchSize === 'all' ? allDue : allDue.slice(0, learnBatchSize);
+      const allDue = getDueCountries(sourcePool, srsStoresRef.current[learnTrackRef.current]);
+      const due = prefs.learnBatchSize === 'all' ? allDue : allDue.slice(0, prefs.learnBatchSize);
       if (due.length === 0) {
         showToast('info', 'All caught up — no cards due right now!', undefined, 2200);
         return;
@@ -1012,22 +1243,22 @@ export default function App() {
       const title = cluster ? `${cluster.name} Review` : `${selectionLabel} Review`;
       startLearnPracticeBatch(due, 'review', title);
     },
-    [pool, learnBatchSize, selectionLabel, showToast, startLearnPracticeBatch],
+    [pool, prefs.learnBatchSize, selectionLabel, showToast, startLearnPracticeBatch],
   );
 
   const startLearnDrillKnown = useCallback(
     (filterOverride?: DrillFilter) => {
-      const activeFilter = filterOverride ?? learnDrillFilter;
+      const activeFilter = filterOverride ?? prefs.learnDrillFilter;
       const batch = pickDrillKnownBatch(
         pool,
-        srsStoreRef.current,
+        srsStoresRef.current[learnTrackRef.current],
         activeFilter,
-        learnBatchSize,
+        prefs.learnBatchSize,
         Date.now(),
         lastLearnBatchIdsRef.current,
       );
       if (batch.length === 0) {
-        showToast('info', 'No learned countries match that filter yet', undefined, 2000);
+        showToast('info', 'No learned cards match that filter yet', undefined, 2000);
         return;
       }
       lastLearnBatchIdsRef.current = new Set(batch.map((c) => c.id));
@@ -1039,7 +1270,24 @@ export default function App() {
           : activeFilter.charAt(0).toUpperCase() + activeFilter.slice(1);
       startLearnPracticeBatch(batch, 'drill', `${selectionLabel} · ${filterLabel}`);
     },
-    [pool, learnDrillFilter, learnBatchSize, selectionLabel, showToast, startLearnPracticeBatch],
+    [
+      pool,
+      prefs.learnDrillFilter,
+      prefs.learnBatchSize,
+      selectionLabel,
+      showToast,
+      startLearnPracticeBatch,
+    ],
+  );
+
+  const startLearnTroubleSpots = useCallback(
+    (countries: CountryMeta[]) => {
+      if (countries.length === 0) return;
+      setLearnActiveCluster(null);
+      setLearnSummaryMap({});
+      startLearnPracticeBatch(countries, 'drill', `${selectionLabel} · Trouble Spots`);
+    },
+    [selectionLabel, startLearnPracticeBatch],
   );
 
   const handleLearnTourStartPractice = useCallback(
@@ -1049,7 +1297,12 @@ export default function App() {
         return;
       }
       const maxMix = Math.min(10, Math.max(5, learnTourCountries.length));
-      const mix = pickSnowballMixCountries(pool, learnTourCountries, srsStoreRef.current, maxMix);
+      const mix = pickSnowballMixCountries(
+        pool,
+        learnTourCountries,
+        srsStoresRef.current[learnTrackRef.current],
+        maxMix,
+      );
       if (mix.length === 0) {
         startLearnPracticeBatch(learnTourCountries, 'lesson');
         return;
@@ -1080,9 +1333,16 @@ export default function App() {
 
   const handleLearnTourMarkKnown = useCallback(
     (country: CountryMeta) => {
-      const { store, card } = markCountryAsKnown(srsStoreRef.current, country.id);
-      srsStoreRef.current = store;
-      setSrsStore(store);
+      const track = learnTrackRef.current;
+      const { store, card } = markCountryAsKnown(
+        srsStoresRef.current[track],
+        country.id,
+        Date.now(),
+        track,
+      );
+      srsStoresRef.current = { ...srsStoresRef.current, [track]: store };
+      setSrsStores(srsStoresRef.current);
+      setStudyActivity((prev) => recordStudyReview(prev, 1));
       sfx.playCorrect(2);
       showToast(
         'correct',
@@ -1111,6 +1371,7 @@ export default function App() {
       clearTimers();
       endlessTurnRef.current += 1;
       const turn = endlessTurnRef.current;
+      const track = learnTrackRef.current;
 
       setLearnAttemptsUsed(0);
       setLearnHintLevel(0);
@@ -1118,7 +1379,6 @@ export default function App() {
       setLearnLastWasCorrect(null);
       setLearnSessionColors({});
 
-      // 1. Check if any missed/multi-try country in this endless run is ready for retry
       const retryIdx = endlessRequeueRef.current.findIndex((item) => item.dueAtTurn <= turn);
       if (retryIdx !== -1) {
         const [retry] = endlessRequeueRef.current.splice(retryIdx, 1);
@@ -1134,7 +1394,7 @@ export default function App() {
             stepMode: retry.stepMode,
           },
         ]);
-        if (retry.stepMode === 'identify') {
+        if (retry.stepMode === 'identify' && track !== 'flags') {
           globeRef.current?.flyToCountry(retry.country.id, 740);
         } else if (prevWasZoomedIn) {
           const preset = getCameraForSelection(poolSelection, customLists);
@@ -1143,12 +1403,11 @@ export default function App() {
         return;
       }
 
-      // 2. Ask the intelligent scheduler for the next due / new / reinforce card
       const pick = pickNextEndlessCard({
         pool,
-        store: srsStoreRef.current,
+        store: srsStoresRef.current[track],
         dataset,
-        recallStyle: learnRecallStyle,
+        recallStyle: prefs.learnRecallStyle,
         recentIds: endlessRecentIdsRef.current,
         recentOutcomes: endlessRecentOutcomesRef.current,
         turnsSinceLastNew: endlessTurnsSinceNewRef.current,
@@ -1187,14 +1446,22 @@ export default function App() {
         },
       ]);
 
-      if (pick.stepMode === 'identify') {
+      if (pick.stepMode === 'identify' && track !== 'flags') {
         globeRef.current?.flyToCountry(pick.country.id, 740);
       } else if (prevWasZoomedIn || turn === 1) {
         const preset = getCameraForSelection(poolSelection, customLists);
         globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 740);
       }
     },
-    [clearTimers, pool, dataset, learnRecallStyle, poolSelection, customLists, getCameraForSelection],
+    [
+      clearTimers,
+      pool,
+      dataset,
+      prefs.learnRecallStyle,
+      poolSelection,
+      customLists,
+      getCameraForSelection,
+    ],
   );
 
   const startSmartEndless = useCallback(() => {
@@ -1255,8 +1522,7 @@ export default function App() {
       },
     }));
 
-    if (pending.stepMode === 'pinpoint') {
-      // Pull camera out to continent/selection view so locating the country tests real spatial memory
+    if (pending.stepMode === 'pinpoint' || learnTrackRef.current === 'flags') {
       const cam =
         poolSelection === 'World'
           ? REGION_CAMERA_PRESETS[pending.country.continent]
@@ -1269,9 +1535,16 @@ export default function App() {
 
   const handleEndlessIntroMarkKnown = useCallback(
     (country: CountryMeta) => {
-      const { store, card } = markCountryAsKnown(srsStoreRef.current, country.id);
-      srsStoreRef.current = store;
-      setSrsStore(store);
+      const track = learnTrackRef.current;
+      const { store, card } = markCountryAsKnown(
+        srsStoresRef.current[track],
+        country.id,
+        Date.now(),
+        track,
+      );
+      srsStoresRef.current = { ...srsStoresRef.current, [track]: store };
+      setSrsStores(srsStoresRef.current);
+      setStudyActivity((prev) => recordStudyReview(prev, 1));
       endlessPendingIntroRef.current = null;
       endlessRecentIdsRef.current = [...endlessRecentIdsRef.current.slice(-5), country.id];
       endlessRecentOutcomesRef.current = [...endlessRecentOutcomesRef.current.slice(-7), true];
@@ -1317,6 +1590,7 @@ export default function App() {
   const advanceLearnPractice = useCallback(() => {
     clearTimers();
     const curQueue = learnQueueRef.current;
+    const track = learnTrackRef.current;
 
     if (learnSessionKindRef.current === 'endless') {
       const prevMode = curQueue[0]?.stepMode;
@@ -1333,9 +1607,7 @@ export default function App() {
     const shouldRequeue = learnPendingRequeueRef.current;
     learnPendingRequeueRef.current = false;
 
-    const nextQueue = shouldRequeue
-      ? [...rest, { ...current, isRequeue: true }]
-      : rest;
+    const nextQueue = shouldRequeue ? [...rest, { ...current, isRequeue: true }] : rest;
 
     setLearnPracticeQueue(nextQueue);
     setLearnAttemptsUsed(0);
@@ -1356,10 +1628,9 @@ export default function App() {
     }
 
     const nextItem = nextQueue[0];
-    if (nextItem.stepMode === 'identify') {
+    if (nextItem.stepMode === 'identify' && track !== 'flags') {
       globeRef.current?.flyToCountry(nextItem.country.id, 740);
     } else if (current.stepMode === 'identify') {
-      // Smoothly pull back to frame the batch/region when transitioning from Identify -> Pinpoint
       const batchCountries = learnBatchCountriesRef.current;
       const cam =
         batchCountries.length > 0 && batchCountries.length < COUNTRIES.length
@@ -1367,13 +1638,23 @@ export default function App() {
           : getCameraForSelection(poolSelection, customLists);
       globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 740);
     }
-  }, [clearTimers, loadNextEndlessStep, learnActiveCluster, pool, dataset, poolSelection, customLists, getCameraForSelection]);
+  }, [
+    clearTimers,
+    loadNextEndlessStep,
+    learnActiveCluster,
+    pool,
+    dataset,
+    poolSelection,
+    customLists,
+    getCameraForSelection,
+  ]);
 
   const resolveLearnPracticeItem = useCallback(
     (correct: boolean, attempts: number, usedHint: boolean, autoAdvance: boolean) => {
       const activeItem = learnQueueRef.current[0];
       if (!activeItem) return;
       const country = activeItem.country;
+      const track = learnTrackRef.current;
       const isEndless = learnSessionKindRef.current === 'endless';
       const isCleanFirstTry = correct && attempts <= 1 && !usedHint;
       const isFirstPass = !learnFirstPassLoggedRef.current.has(country.id);
@@ -1381,23 +1662,24 @@ export default function App() {
       let updatedIntervalLabel = '';
       if (isFirstPass) {
         learnFirstPassLoggedRef.current.add(country.id);
-        const quality = qualityFromAttempt(correct, attempts, usedHint);
-        const { store, card } = applySrsReview(srsStoreRef.current, country.id, quality);
-        srsStoreRef.current = store;
-        setSrsStore(store);
+        const card = logSrsReview(track, country.id, correct, attempts, usedHint);
         updatedIntervalLabel = formatIntervalHours(card.intervalHours);
       } else {
-        // Re-queued retry locked in cleanly: defer 1h so it doesn't immediately show as overdue
         if (isCleanFirstTry) {
-          const deferred = deferRequeuedCard(srsStoreRef.current, country.id);
+          const deferred = deferRequeuedCard(
+            srsStoresRef.current[track],
+            country.id,
+            Date.now(),
+            track,
+          );
           if (deferred) {
-            srsStoreRef.current = deferred.store;
-            setSrsStore(deferred.store);
+            srsStoresRef.current = { ...srsStoresRef.current, [track]: deferred.store };
+            setSrsStores(srsStoresRef.current);
             updatedIntervalLabel = formatIntervalHours(deferred.card.intervalHours);
           }
         }
         if (!updatedIntervalLabel) {
-          const existing = srsStoreRef.current.cards[country.id];
+          const existing = srsStoresRef.current[track].cards[country.id];
           updatedIntervalLabel = existing ? formatIntervalHours(existing.intervalHours) : '1h';
         }
       }
@@ -1439,14 +1721,15 @@ export default function App() {
         sfx.playCorrect((isEndless ? endlessDoneCount : learnClearedIds.size) + 1);
         showToast(
           'correct',
-          `${iso2ToFlag(country.iso2)} ${country.name}!`,
+          track === 'capitals'
+            ? `${country.capital} (${country.name})`
+            : `${iso2ToFlag(country.iso2)} ${country.name}!`,
           activeItem.isRequeue
             ? `Locked in · Review in ${updatedIntervalLabel}`
             : `Next review in ${updatedIntervalLabel}`,
           1900,
         );
       } else if (correct) {
-        // Solved on 2nd/3rd try or with hint: mark amber/orange & re-queue so learner nails it clean
         if (isEndless) {
           if (!endlessRequeueRef.current.some((r) => r.country.id === country.id)) {
             endlessRequeueRef.current.push({
@@ -1476,12 +1759,13 @@ export default function App() {
         sfx.playCorrect(1);
         showToast(
           'correct',
-          `${iso2ToFlag(country.iso2)} ${country.name}`,
+          track === 'capitals'
+            ? `${country.capital} (${country.name})`
+            : `${iso2ToFlag(country.iso2)} ${country.name}`,
           `${attempts === 2 ? '2nd try' : attempts >= 3 ? `${attempts}rd try` : 'Hint used'} · Re-queued to lock in`,
           2100,
         );
       } else {
-        // Missed / revealed: re-queue & fly to country so user sees its location clearly
         if (isEndless) {
           if (!endlessRequeueRef.current.some((r) => r.country.id === country.id)) {
             endlessRequeueRef.current.push({
@@ -1519,7 +1803,15 @@ export default function App() {
         }, 1050);
       }
     },
-    [srsStore, endlessDoneCount, learnClearedIds.size, showToast, clearTimers, advanceLearnPractice, showCountryFact],
+    [
+      logSrsReview,
+      endlessDoneCount,
+      learnClearedIds.size,
+      showToast,
+      clearTimers,
+      advanceLearnPractice,
+      showCountryFact,
+    ],
   );
 
   const handleLearnTextSubmit = useCallback(
@@ -1527,7 +1819,11 @@ export default function App() {
       const activeItem = learnQueueRef.current[0];
       if (!activeItem || learnAwaitingNext || learnPhase !== 'practice') return false;
       const target = activeItem.country;
-      if (isCountryMatch(rawInput, target)) {
+      const isOk =
+        learnTrackRef.current === 'capitals'
+          ? isCapitalMatch(rawInput, target)
+          : isCountryMatch(rawInput, target);
+      if (isOk) {
         const nextAttempts = learnAttemptsUsed + 1;
         setLearnAttemptsUsed(nextAttempts);
         resolveLearnPracticeItem(true, nextAttempts, learnHintLevel > 0, true);
@@ -1538,7 +1834,14 @@ export default function App() {
       showToast('wrong', 'Not quite — try again or use a hint', undefined, 1600);
       return false;
     },
-    [learnAwaitingNext, learnPhase, learnAttemptsUsed, learnHintLevel, resolveLearnPracticeItem, showToast],
+    [
+      learnAwaitingNext,
+      learnPhase,
+      learnAttemptsUsed,
+      learnHintLevel,
+      resolveLearnPracticeItem,
+      showToast,
+    ],
   );
 
   const handleLearnHint = useCallback(() => {
@@ -1580,15 +1883,29 @@ export default function App() {
         return;
       }
 
+      // BORDERS MODE
+      if (mode === 'borders') {
+        borders.handleBordersClick(prefs.bordersSubMode, feature);
+        return;
+      }
+
+      // DAILY CHALLENGE MODE
+      if (mode === 'daily') {
+        daily.handleDailyClick(feature);
+        return;
+      }
+
       // LEARN MODE
       if (mode === 'learn') {
         if (learnPhase === 'hub' || learnPhase === 'complete') {
           if (feature.countryId && COUNTRY_BY_ID[feature.countryId]) {
             const c = COUNTRY_BY_ID[feature.countryId];
-            const card = srsStore.cards[c.id];
+            const card = activeSrsStore.cards[c.id];
             const tier = getMasteryTier(card);
             const tierLabel = tier.charAt(0).toUpperCase() + tier.slice(1);
-            const dueText = card ? ` · Review ${formatTimeUntilReview(card.nextReviewAt)}` : ' · Not studied yet';
+            const dueText = card
+              ? ` · Review ${formatTimeUntilReview(card.nextReviewAt, nowMs)}`
+              : ' · Not studied yet';
             showToast(
               tier === 'mastered' ? 'correct' : 'info',
               `${iso2ToFlag(c.iso2)} ${c.name}`,
@@ -1610,7 +1927,6 @@ export default function App() {
           return;
         }
 
-        // LEARN PRACTICE (Pinpoint step)
         const activeItem = learnPracticeQueue[0];
         if (
           learnPhase !== 'practice' ||
@@ -1651,6 +1967,7 @@ export default function App() {
             const km = geoDistanceKm(feature.focusCenter, targetFeat.focusCenter);
             const dir = compassDirection(feature.focusCenter, targetFeat.focusCenter);
             hintSub = `try ~${km.toLocaleString()} km ${dir}`;
+            globeRef.current?.showDistanceArc(feature.focusCenter, targetFeat.focusCenter, 1450);
           }
 
           if (nextAttempts >= MAX_PINPOINT_ATTEMPTS) {
@@ -1668,7 +1985,7 @@ export default function App() {
         return;
       }
 
-      // BLITZ MODE: clicking a country shows its name ONLY if already found or finished
+      // BLITZ MODE
       if (mode === 'blitz') {
         if (feature.countryId && (blitzFoundIds.has(feature.countryId) || blitzFinished)) {
           const c = COUNTRY_BY_ID[feature.countryId];
@@ -1686,16 +2003,17 @@ export default function App() {
         return;
       }
 
-      // QUIZ CLICK MODES (Pinpoint OR Capitals -> Find on Globe)
+      // QUIZ CLICK MODES (Pinpoint, Capitals -> Find on Globe, Flags -> Find on Globe)
       const isClickQuiz =
-        (mode === 'pinpoint' || (mode === 'capitals' && capitalsSubMode === 'find-globe')) &&
+        (mode === 'pinpoint' ||
+          (mode === 'capitals' && prefs.capitalsSubMode === 'find-globe') ||
+          (mode === 'flags' && prefs.flagsSubMode === 'find-globe')) &&
         !quizComplete &&
         !awaitingNext &&
         currentTarget !== null;
 
       if (!isClickQuiz || !currentTarget) return;
 
-      // Non-sovereign territory clicked (e.g. French Guiana, Greenland): helpful message without strike!
       if (!feature.countryId) {
         showToast(
           'info',
@@ -1733,6 +2051,7 @@ export default function App() {
           const km = geoDistanceKm(feature.focusCenter, targetFeat.focusCenter);
           const dir = compassDirection(feature.focusCenter, targetFeat.focusCenter);
           hintSub = `try ~${km.toLocaleString()} km ${dir}`;
+          globeRef.current?.showDistanceArc(feature.focusCenter, targetFeat.focusCenter, 1450);
         }
 
         if (nextAttempts >= MAX_PINPOINT_ATTEMPTS) {
@@ -1750,7 +2069,11 @@ export default function App() {
     },
     [
       mode,
-      capitalsSubMode,
+      borders,
+      daily,
+      prefs.bordersSubMode,
+      prefs.capitalsSubMode,
+      prefs.flagsSubMode,
       quizComplete,
       awaitingNext,
       currentTarget,
@@ -1762,7 +2085,8 @@ export default function App() {
       resolveQuestion,
       showToast,
       learnPhase,
-      srsStore,
+      activeSrsStore,
+      nowMs,
       learnPracticeQueue,
       learnAwaitingNext,
       learnAttemptsUsed,
@@ -1771,7 +2095,7 @@ export default function App() {
     ],
   );
 
-  // Handle text submission in Identify or Capitals (Name Capital)
+  // Handle text submission in Identify, Capitals (Name Capital), or Flags (Name Country)
   const handleQuizTextSubmit = useCallback(
     (rawInput: string): boolean => {
       if (!currentTarget || awaitingNext || quizComplete) return false;
@@ -1829,13 +2153,15 @@ export default function App() {
     setHintLevel(nextLevel);
 
     if (
-      (mode === 'pinpoint' || (mode === 'capitals' && capitalsSubMode === 'find-globe')) &&
+      (mode === 'pinpoint' ||
+        (mode === 'capitals' && prefs.capitalsSubMode === 'find-globe') ||
+        (mode === 'flags' && prefs.flagsSubMode === 'find-globe')) &&
       nextLevel === 1
     ) {
       const preset = REGION_CAMERA_PRESETS[currentTarget.continent];
       globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 780);
     }
-  }, [currentTarget, awaitingNext, hintLevel, mode, capitalsSubMode]);
+  }, [currentTarget, awaitingNext, hintLevel, mode, prefs.capitalsSubMode, prefs.flagsSubMode]);
 
   const handleRevealOrSkip = useCallback(() => {
     if (!currentTarget || awaitingNext) return;
@@ -1848,7 +2174,7 @@ export default function App() {
     resolveQuestion(false, attemptsUsed + 1, true, false);
   }, [currentTarget, awaitingNext, attemptsUsed, resolveQuestion, showToast]);
 
-  // ==================== BLITZ HANDLERS ====================
+  // ==================== BLITZ HANDLERS (WITH PREFIX DEFERRAL) ====================
   const registerBlitzMatch = useCallback(
     (country: CountryMeta) => {
       if (!blitzStarted) setBlitzStarted(true);
@@ -1874,25 +2200,28 @@ export default function App() {
       );
       showCountryFact(country);
 
-      if (blitzAutoPan) {
+      if (prefs.blitzAutoPan) {
         globeRef.current?.panToFeatureIfOutOfView(country.id, 620);
       }
     },
-    [blitzStarted, pool.length, blitzAutoPan, showToast, showCountryFact],
+    [blitzStarted, pool.length, prefs.blitzAutoPan, showToast, showCountryFact],
   );
 
   const handleBlitzInputChange = useCallback(
-    (value: string): boolean => {
-      if (blitzFinished) return false;
+    (value: string): BlitzAutoMatchResult => {
+      if (blitzFinished) return 'none';
       if (!blitzStarted && value.trim().length > 0) {
         setBlitzStarted(true);
       }
       const exact = matchCountryExact(value, pool, blitzFoundIds);
       if (exact) {
+        if (isPrefixOfAnotherUnfoundCountry(value, exact.id, pool, blitzFoundIds)) {
+          return 'defer';
+        }
         registerBlitzMatch(exact);
-        return true;
+        return 'matched';
       }
-      return false;
+      return 'none';
     },
     [blitzFinished, blitzStarted, pool, blitzFoundIds, registerBlitzMatch],
   );
@@ -1904,10 +2233,16 @@ export default function App() {
         setBlitzStarted(true);
       }
 
+      const exactUnfound = matchCountryExact(value, pool, blitzFoundIds);
+      if (exactUnfound) {
+        registerBlitzMatch(exactUnfound);
+        return true;
+      }
+
       const alreadyFound = matchCountryExact(value, pool);
       if (alreadyFound && blitzFoundIds.has(alreadyFound.id)) {
         showToast('info', `${alreadyFound.name} is already on your map!`, undefined, 1500);
-        if (blitzAutoPan) globeRef.current?.panToFeatureIfOutOfView(alreadyFound.id, 550);
+        if (prefs.blitzAutoPan) globeRef.current?.panToFeatureIfOutOfView(alreadyFound.id, 550);
         return true;
       }
 
@@ -1921,15 +2256,22 @@ export default function App() {
       sfx.playWrong();
       return false;
     },
-    [blitzFinished, blitzStarted, pool, blitzFoundIds, blitzAutoPan, registerBlitzMatch, showToast],
+    [
+      blitzFinished,
+      blitzStarted,
+      pool,
+      blitzFoundIds,
+      prefs.blitzAutoPan,
+      registerBlitzMatch,
+      showToast,
+    ],
   );
 
   // ==================== BUILD 3D GLOBE COLOR STATES ====================
   const countryStates = useMemo<Map<string, CountryState>>(() => {
     const map = new Map<string, CountryState>();
 
-    // Dim out-of-pool countries when a specific continent OR custom practice list is active
-    if (poolSelection !== 'World' && mode !== 'explore') {
+    if (poolSelection !== 'World' && mode !== 'explore' && mode !== 'daily') {
       for (const c of COUNTRIES) {
         if (!poolIdSet.has(c.id)) {
           map.set(c.id, 'dimmed');
@@ -1938,24 +2280,31 @@ export default function App() {
     }
 
     if (mode === 'explore') {
-      if (exploreEntity) {
-        map.set(exploreEntity.featureKey, 'selected');
-      }
+      if (exploreEntity) map.set(exploreEntity.featureKey, 'selected');
+      return map;
+    }
+
+    if (mode === 'borders') {
+      borders.applyBordersGlobeStates(prefs.bordersSubMode, map);
+      return map;
+    }
+
+    if (mode === 'daily') {
+      daily.applyDailyGlobeStates(map);
       return map;
     }
 
     if (mode === 'learn') {
       if (learnPhase === 'hub' || learnPhase === 'complete') {
-        const now = Date.now();
         for (const c of pool) {
-          const card = srsStore.cards[c.id];
+          const card = activeSrsStore.cards[c.id];
           const tier = getMasteryTier(card);
           if (tier === 'mastered') {
             map.set(c.id, 'correct');
           } else if (tier === 'familiar') {
             map.set(c.id, 'familiar');
           } else if (tier === 'learning') {
-            map.set(c.id, isCardDue(card, now) || card?.box === 0 ? 'correct3' : 'correct2');
+            map.set(c.id, isCardDue(card, nowMs) || card?.box === 0 ? 'correct3' : 'correct2');
           }
         }
         return map;
@@ -1969,14 +2318,11 @@ export default function App() {
         return map;
       }
 
-      // Smart Endless inline New Country Intro card: spotlight the newly unlocked country
       if (endlessIntroCountry) {
         map.set(endlessIntroCountry.id, 'target');
         return map;
       }
 
-      // Learn practice phase: keep countries uncolored while they still have a pending Pinpoint step
-      // (so retries aren't given away in yellow/orange), while still showing the brief feedback flash right after answering.
       const activeItem = learnPracticeQueue[0];
       const pendingPinpointIds = new Set(
         learnPracticeQueue
@@ -1991,7 +2337,11 @@ export default function App() {
       if (activeItem) {
         if (learnAwaitingNext && learnLastWasCorrect === false) {
           map.set(activeItem.country.id, 'missed');
-        } else if (activeItem.stepMode === 'identify' && !learnAwaitingNext) {
+        } else if (
+          activeItem.stepMode === 'identify' &&
+          !learnAwaitingNext &&
+          learnTrack !== 'flags'
+        ) {
           map.set(activeItem.country.id, 'target');
         }
       }
@@ -1999,35 +2349,27 @@ export default function App() {
     }
 
     if (mode === 'blitz') {
-      for (const id of blitzFoundIds) {
-        map.set(id, 'correct');
-      }
+      for (const id of blitzFoundIds) map.set(id, 'correct');
       if (blitzFinished) {
         for (const c of pool) {
-          if (!blitzFoundIds.has(c.id)) {
-            map.set(c.id, 'missed');
-          }
+          if (!blitzFoundIds.has(c.id)) map.set(c.id, 'missed');
         }
       }
       return map;
     }
 
-    // Quiz modes (Pinpoint / Identify / Capitals): color-grade solved countries by attempts
+    // Quiz modes (Pinpoint / Identify / Capitals / Flags)
     for (const r of results) {
-      if (!r.correct) {
-        map.set(r.country.id, 'missed');
-      } else if (r.attempts <= 1) {
-        map.set(r.country.id, 'correct');
-      } else if (r.attempts === 2) {
-        map.set(r.country.id, 'correct2');
-      } else {
-        map.set(r.country.id, 'correct3');
-      }
+      if (!r.correct) map.set(r.country.id, 'missed');
+      else if (r.attempts <= 1) map.set(r.country.id, 'correct');
+      else if (r.attempts === 2) map.set(r.country.id, 'correct2');
+      else map.set(r.country.id, 'correct3');
     }
 
     if (!quizComplete && currentTarget) {
       const shouldHighlightTarget =
-        mode === 'identify' || (mode === 'capitals' && capitalsSubMode === 'name-capital');
+        mode === 'identify' ||
+        (mode === 'capitals' && prefs.capitalsSubMode === 'name-capital');
       if (shouldHighlightTarget && !awaitingNext) {
         map.set(currentTarget.id, 'target');
       }
@@ -2040,15 +2382,20 @@ export default function App() {
     pool,
     poolIdSet,
     exploreEntity,
+    borders,
+    daily,
+    prefs.bordersSubMode,
+    prefs.capitalsSubMode,
     blitzFoundIds,
     blitzFinished,
     results,
     quizComplete,
     currentTarget,
-    capitalsSubMode,
     awaitingNext,
     learnPhase,
-    srsStore,
+    activeSrsStore,
+    learnTrack,
+    nowMs,
     learnTourCountries,
     learnTourIndex,
     endlessIntroCountry,
@@ -2056,6 +2403,63 @@ export default function App() {
     learnPracticeQueue,
     learnAwaitingNext,
     learnLastWasCorrect,
+  ]);
+
+  // ==================== 3D CAPITAL CITY PIN (SPOILER-FREE) ====================
+  const activeCapitalPin = useMemo<CapitalPinData | null>(() => {
+    if (!prefs.showCapitalPins) return null;
+
+    const makePin = (key: string, name?: string): CapitalPinData | null => {
+      if (!name) return null;
+      const coord = getCapitalCoord(key);
+      if (!coord) return null;
+      return { key, name, lon: coord[0], lat: coord[1] };
+    };
+
+    if (mode === 'explore' && exploreEntity) {
+      return makePin(exploreEntity.featureKey, exploreEntity.capital);
+    }
+
+    if (mode === 'learn') {
+      if (learnPhase === 'tour') {
+        const c = learnTourCountries[learnTourIndex];
+        return c ? makePin(c.id, c.capital) : null;
+      }
+      if (endlessIntroCountry) {
+        return makePin(endlessIntroCountry.id, endlessIntroCountry.capital);
+      }
+      if (learnPhase === 'practice' && learnAwaitingNext && learnPracticeQueue[0]) {
+        const c = learnPracticeQueue[0].country;
+        return makePin(c.id, c.capital);
+      }
+      return null;
+    }
+
+    if (mode === 'daily' && daily.awaitingNext && daily.currentQuestion) {
+      const c = daily.currentQuestion.country;
+      return makePin(c.id, c.capital);
+    }
+
+    if (isQuizMode(mode) && !quizComplete && awaitingNext && currentTarget) {
+      return makePin(currentTarget.id, currentTarget.capital);
+    }
+
+    return null;
+  }, [
+    prefs.showCapitalPins,
+    mode,
+    exploreEntity,
+    learnPhase,
+    learnTourCountries,
+    learnTourIndex,
+    endlessIntroCountry,
+    learnAwaitingNext,
+    learnPracticeQueue,
+    daily.awaitingNext,
+    daily.currentQuestion,
+    quizComplete,
+    awaitingNext,
+    currentTarget,
   ]);
 
   // ==================== SPOILER-FREE HOVER TOOLTIP ====================
@@ -2066,36 +2470,65 @@ export default function App() {
     if (mode === 'explore') {
       if (feat.countryId && COUNTRY_BY_ID[feat.countryId]) {
         const c = COUNTRY_BY_ID[feat.countryId];
-        return {
-          flag: iso2ToFlag(c.iso2),
-          label: c.name,
-          sub: c.capital,
-        };
+        return { iso2: c.iso2, label: c.name, sub: c.capital };
       }
       if (feat.territoryInfo) {
         return {
-          flag: feat.territoryInfo.iso2 ? iso2ToFlag(feat.territoryInfo.iso2) : '',
+          iso2: feat.territoryInfo.iso2,
           label: feat.territoryInfo.name,
           sub: feat.territoryInfo.parentLabel ?? feat.territoryInfo.capital ?? '',
         };
       }
-      return {
-        flag: '',
-        label: feat.territoryNote ?? feat.name,
-        sub: '',
-      };
+      return { iso2: undefined, label: feat.territoryNote ?? feat.name, sub: '' };
+    }
+
+    if (mode === 'borders') {
+      if (!feat.countryId || !COUNTRY_BY_ID[feat.countryId]) return null;
+      const c = COUNTRY_BY_ID[feat.countryId];
+      if (prefs.bordersSubMode === 'chain' && borders.chainChallenge) {
+        if (
+          borders.chainPath.includes(c.id) ||
+          c.id === borders.chainChallenge.end.id ||
+          borders.chainComplete ||
+          borders.chainRevealed
+        ) {
+          return { iso2: c.iso2, label: c.name, sub: c.capital };
+        }
+      } else if (prefs.bordersSubMode === 'neighbors' && borders.neighborsTarget) {
+        if (
+          c.id === borders.neighborsTarget.id ||
+          borders.neighborsFoundIds.has(c.id) ||
+          borders.neighborsComplete ||
+          borders.neighborsRevealed
+        ) {
+          return { iso2: c.iso2, label: c.name, sub: c.capital };
+        }
+      }
+      return null;
+    }
+
+    if (mode === 'daily') {
+      if (!feat.countryId) return null;
+      const answered = (daily.completedRecord?.entries ?? daily.entries).find(
+        (e) => e.countryId === feat.countryId,
+      );
+      if (answered && COUNTRY_BY_ID[answered.countryId]) {
+        const c = COUNTRY_BY_ID[answered.countryId];
+        return { iso2: c.iso2, label: c.name, sub: c.capital };
+      }
+      return null;
     }
 
     if (mode === 'learn') {
       if (!feat.countryId || !COUNTRY_BY_ID[feat.countryId]) return null;
       const c = COUNTRY_BY_ID[feat.countryId];
       if (learnPhase === 'hub' || learnPhase === 'complete' || learnPhase === 'tour') {
-        const card = srsStore.cards[c.id];
+        const card = activeSrsStore.cards[c.id];
         const tier = getMasteryTier(card);
         const tierLabel = tier.charAt(0).toUpperCase() + tier.slice(1);
-        const dueLabel = card ? formatTimeUntilReview(card.nextReviewAt) : 'New';
+        const dueLabel = card ? formatTimeUntilReview(card.nextReviewAt, nowMs) : 'New';
         return {
-          flag: iso2ToFlag(c.iso2),
+          iso2: c.iso2,
           label: c.name,
           sub: tier === 'new' ? 'New' : `${tierLabel} · ${dueLabel}`,
         };
@@ -2104,11 +2537,7 @@ export default function App() {
       const anyStepCleared =
         learnClearedIds.has(`${c.id}:pinpoint`) || learnClearedIds.has(`${c.id}:identify`);
       if (anyStepCleared && !stillPendingInQueue) {
-        return {
-          flag: iso2ToFlag(c.iso2),
-          label: c.name,
-          sub: c.capital,
-        };
+        return { iso2: c.iso2, label: c.name, sub: c.capital };
       }
       return null;
     }
@@ -2116,13 +2545,7 @@ export default function App() {
     if (mode === 'blitz') {
       if (feat.countryId && (blitzFoundIds.has(feat.countryId) || blitzFinished)) {
         const c = COUNTRY_BY_ID[feat.countryId];
-        if (c) {
-          return {
-            flag: iso2ToFlag(c.iso2),
-            label: c.name,
-            sub: c.capital,
-          };
-        }
+        if (c) return { iso2: c.iso2, label: c.name, sub: c.capital };
       }
       return null;
     }
@@ -2131,14 +2554,29 @@ export default function App() {
       const answered = results.find((r) => r.country.id === feat.countryId);
       if (answered) {
         return {
-          flag: iso2ToFlag(answered.country.iso2),
+          iso2: answered.country.iso2,
           label: answered.country.name,
           sub: answered.country.capital,
         };
       }
     }
     return null;
-  }, [hoverInfo.feature, mode, blitzFoundIds, blitzFinished, results, learnPhase, srsStore, learnClearedIds, learnPracticeQueue]);
+  }, [
+    hoverInfo.feature,
+    mode,
+    prefs.bordersSubMode,
+    borders,
+    daily.completedRecord,
+    daily.entries,
+    blitzFoundIds,
+    blitzFinished,
+    results,
+    learnPhase,
+    activeSrsStore,
+    nowMs,
+    learnClearedIds,
+    learnPracticeQueue,
+  ]);
 
   const correctQuizCount = useMemo(() => results.filter((r) => r.correct).length, [results]);
   const firstTryQuizCount = useMemo(
@@ -2147,21 +2585,29 @@ export default function App() {
   );
 
   const currentQuizRecord = useMemo(() => {
-    if (mode !== 'pinpoint' && mode !== 'identify' && mode !== 'capitals') return null;
-    if (isCustomDrillRound) return null;
+    if (!isQuizMode(mode) || isCustomDrillRound) return null;
     const key = getQuizRecordKey(
       mode,
       poolSelection,
-      roundLength,
-      mode === 'capitals' ? capitalsSubMode : undefined,
+      prefs.roundLength,
+      mode === 'capitals' ? prefs.capitalsSubMode : undefined,
+      mode === 'flags' ? prefs.flagsSubMode : undefined,
     );
     return records.quiz[key] ?? null;
-  }, [mode, isCustomDrillRound, poolSelection, roundLength, capitalsSubMode, records.quiz]);
+  }, [
+    mode,
+    isCustomDrillRound,
+    poolSelection,
+    prefs.roundLength,
+    prefs.capitalsSubMode,
+    prefs.flagsSubMode,
+    records.quiz,
+  ]);
 
   const currentBlitzRecord = useMemo(() => {
-    const key = getBlitzRecordKey(poolSelection, blitzDuration);
+    const key = getBlitzRecordKey(poolSelection, prefs.blitzDuration);
     return records.blitz[key] ?? null;
-  }, [poolSelection, blitzDuration, records.blitz]);
+  }, [poolSelection, prefs.blitzDuration, records.blitz]);
 
   const totalSavedRecordsCount = useMemo(
     () => Object.keys(records.quiz).length + Object.keys(records.blitz).length,
@@ -2169,31 +2615,53 @@ export default function App() {
   );
 
   const globalSrsDueCount = useMemo(
-    () => getDueCountries(COUNTRIES, srsStore).length,
-    [srsStore],
+    () =>
+      getDueCountries(COUNTRIES, srsStores.countries, nowMs).length +
+      getDueCountries(COUNTRIES, srsStores.capitals, nowMs).length +
+      getDueCountries(COUNTRIES, srsStores.flags, nowMs).length,
+    [srsStores, nowMs],
   );
 
   const learnSnowballMixCount = useMemo(() => {
     if (learnPhase !== 'tour' || learnTourCountries.length === 0) return 0;
     const maxMix = Math.min(10, Math.max(5, learnTourCountries.length));
-    return pickSnowballMixCountries(pool, learnTourCountries, srsStore, maxMix).length;
-  }, [learnPhase, learnTourCountries, pool, srsStore]);
+    return pickSnowballMixCountries(pool, learnTourCountries, activeSrsStore, maxMix, nowMs).length;
+  }, [learnPhase, learnTourCountries, pool, activeSrsStore, nowMs]);
+
+  const handleImportBackup = useCallback(
+    (payload: GlobeBackupPayload) => {
+      srsStoresRef.current = payload.srs;
+      setSrsStores(payload.srs);
+      setStudyActivity(payload.studyActivity);
+      setCustomLists(payload.customLists);
+      setRecords(payload.records);
+      daily.setDailyStore(payload.daily);
+      setPrefs(payload.preferences);
+      setNowMs(Date.now());
+      showSettingToast('Backup restored successfully');
+    },
+    [daily, showSettingToast],
+  );
 
   return (
-    <main className={`app-shell theme-${theme}`}>
+    <main
+      className={`app-shell theme-${prefs.theme}${prefs.colorblindMode ? ' colorblind-mode' : ''}`}
+    >
       {/* Full-viewport Interactive 3D Globe */}
       <GlobeCanvas
         ref={globeRef}
-        theme={theme}
+        theme={prefs.theme}
+        colorblindMode={prefs.colorblindMode}
         countryStates={countryStates}
-        showMicrostateDots={showMicrostateDots}
-        showLabels={mode === 'explore' && exploreLabelsEnabled}
-        showWaterLabels={showWaterLabels}
+        capitalPin={activeCapitalPin}
+        showMicrostateDots={prefs.showMicrostateDots}
+        showLabels={mode === 'explore' && prefs.exploreLabelsEnabled}
+        showWaterLabels={prefs.showWaterLabels}
         hideSpoilerWaterLabels={
-          mode === 'pinpoint' ||
-          mode === 'identify' ||
-          mode === 'capitals' ||
+          isQuizMode(mode) ||
           mode === 'blitz' ||
+          mode === 'borders' ||
+          mode === 'daily' ||
           (mode === 'learn' && learnPhase === 'practice' && !endlessIntroCountry)
         }
         onCountryClick={handleGlobeCountryClick}
@@ -2214,30 +2682,34 @@ export default function App() {
           }}
           recordsCount={totalSavedRecordsCount}
           onOpenRecordsModal={() => setRecordsModalOpen(true)}
+          onOpenSettingsModal={() => setSettingsModalOpen(true)}
           srsDueCount={globalSrsDueCount}
-          theme={theme}
+          dailyCompletedToday={daily.dailyCompletedToday}
+          theme={prefs.theme}
           onToggleTheme={() => {
-            const next = theme === 'oceanic' ? 'midnight' : 'oceanic';
-            setTheme(next);
+            const next = prefs.theme === 'oceanic' ? 'midnight' : 'oceanic';
+            updatePref('theme', next);
             showSettingToast(
               next === 'midnight' ? 'Switched to Midnight Globe' : 'Switched to Oceanic Atlas',
             );
           }}
-          soundEnabled={soundEnabled}
+          soundEnabled={prefs.soundEnabled}
           onToggleSound={() => {
-            const next = !soundEnabled;
-            setSoundEnabled(next);
+            const next = !prefs.soundEnabled;
+            updatePref('soundEnabled', next);
             showSettingToast(next ? 'Sound effects enabled' : 'Sound effects muted');
           }}
         />
 
-        {/* Quiz Modes: Pinpoint, Identify, Capitals */}
-        {(mode === 'pinpoint' || mode === 'identify' || mode === 'capitals') && !quizComplete && (
+        {/* Quiz Modes: Pinpoint, Identify, Capitals, Flags */}
+        {isQuizMode(mode) && !quizComplete && (
           <QuizHud
             mode={mode}
-            capitalsSubMode={capitalsSubMode}
+            capitalsSubMode={prefs.capitalsSubMode}
             onCapitalsSubModeChange={handleCapitalsSubModeChange}
-            roundLength={roundLength}
+            flagsSubMode={prefs.flagsSubMode}
+            onFlagsSubModeChange={handleFlagsSubModeChange}
+            roundLength={prefs.roundLength}
             onRoundLengthChange={handleRoundLengthChange}
             currentTarget={currentTarget}
             questionIndex={qIndex}
@@ -2259,13 +2731,21 @@ export default function App() {
             onRecenter={() => {
               if (currentTarget) globeRef.current?.flyToCountry(currentTarget.id, 650);
             }}
-            onRestart={() => startQuizRound(mode, poolSelection, roundLength, capitalsSubMode)}
+            onRestart={() =>
+              startQuizRound(
+                mode,
+                poolSelection,
+                prefs.roundLength,
+                prefs.capitalsSubMode,
+                prefs.flagsSubMode,
+              )
+            }
             onNotifySetting={showSettingToast}
           />
         )}
 
         {/* Quiz Round Summary */}
-        {(mode === 'pinpoint' || mode === 'identify' || mode === 'capitals') && quizComplete && (
+        {isQuizMode(mode) && quizComplete && (
           <SummaryModal
             title="Expedition Complete"
             subtitle={`${
@@ -2273,9 +2753,13 @@ export default function App() {
                 ? 'Pinpoint'
                 : mode === 'identify'
                   ? 'Identify'
-                  : capitalsSubMode === 'name-capital'
-                    ? 'Capitals'
-                    : 'Capitals (Globe)'
+                  : mode === 'flags'
+                    ? prefs.flagsSubMode === 'find-globe'
+                      ? 'Flags (Globe)'
+                      : 'Flags'
+                    : prefs.capitalsSubMode === 'name-capital'
+                      ? 'Capitals'
+                      : 'Capitals (Globe)'
             } · ${selectionLabel}`}
             score={score}
             correctCount={correctQuizCount}
@@ -2288,13 +2772,22 @@ export default function App() {
             allRoundCountries={queue}
             results={results}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
-            onPlayAgain={() => startQuizRound(mode, poolSelection, roundLength, capitalsSubMode)}
+            onPlayAgain={() =>
+              startQuizRound(
+                mode,
+                poolSelection,
+                prefs.roundLength,
+                prefs.capitalsSubMode,
+                prefs.flagsSubMode,
+              )
+            }
             onPracticeCountries={(countries) =>
               startQuizRound(
                 mode,
                 poolSelection,
                 'all',
-                capitalsSubMode,
+                prefs.capitalsSubMode,
+                prefs.flagsSubMode,
                 customLists,
                 countries,
               )
@@ -2303,19 +2796,78 @@ export default function App() {
           />
         )}
 
+        {/* Daily Challenge Mode */}
+        {mode === 'daily' && (
+          <DailyHud
+            dateKey={daily.dateKey}
+            dailyStreak={daily.dailyStreak}
+            questions={daily.questions}
+            currentIndex={daily.currentIndex}
+            entries={daily.entries}
+            score={daily.score}
+            attemptsUsed={daily.attemptsUsed}
+            maxAttempts={daily.maxAttempts}
+            hintLevel={daily.hintLevel}
+            awaitingNext={daily.awaitingNext}
+            wasCorrect={daily.wasCorrect}
+            completedRecord={daily.completedRecord}
+            feedback={feedback}
+            onSubmitText={daily.handleDailyTextSubmit}
+            onRequestHint={daily.handleDailyHint}
+            onRevealOrSkip={daily.handleDailyReveal}
+            onNextQuestion={daily.advanceDaily}
+            onRecenter={() => {
+              if (daily.currentQuestion) {
+                globeRef.current?.flyToCountry(daily.currentQuestion.country.id, 650);
+              }
+            }}
+            onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
+            onReplayPractice={() => daily.startDailySession(true)}
+            onNotify={showSettingToast}
+          />
+        )}
+
+        {/* Borders / Neighbors Mode */}
+        {mode === 'borders' && (
+          <BordersHud
+            subMode={prefs.bordersSubMode}
+            onSubModeChange={handleBordersSubModeChange}
+            chainChallenge={borders.chainChallenge}
+            chainPath={borders.chainPath}
+            chainComplete={borders.chainComplete}
+            chainRevealed={borders.chainRevealed}
+            chainMistakes={borders.chainMistakes}
+            onChainUndo={borders.handleChainUndo}
+            onChainHint={borders.handleChainHint}
+            onChainReveal={borders.handleChainReveal}
+            neighborsTarget={borders.neighborsTarget}
+            neighborsExpectedIds={borders.neighborsExpectedIds}
+            neighborsFoundIds={borders.neighborsFoundIds}
+            neighborsComplete={borders.neighborsComplete}
+            neighborsRevealed={borders.neighborsRevealed}
+            neighborsMistakes={borders.neighborsMistakes}
+            onNeighborsHint={borders.handleNeighborsHint}
+            onNeighborsReveal={borders.handleNeighborsReveal}
+            roundsSolved={borders.roundsSolved}
+            feedback={feedback}
+            onRecenter={() => borders.recenterBorders(prefs.bordersSubMode)}
+            onNextChallenge={() => borders.startBordersRound(prefs.bordersSubMode, pool)}
+          />
+        )}
+
         {/* Name All / Timed Blitz Mode */}
         {mode === 'blitz' && (
           <BlitzHud
             pool={pool}
             foundIds={blitzFoundIds}
-            duration={blitzDuration}
+            duration={prefs.blitzDuration}
             onDurationChange={(dur) => resetBlitz(poolSelection, dur)}
             elapsedSeconds={blitzElapsed}
             finished={blitzFinished}
-            autoPan={blitzAutoPan}
+            autoPan={prefs.blitzAutoPan}
             onToggleAutoPan={() => {
-              const next = !blitzAutoPan;
-              setBlitzAutoPan(next);
+              const next = !prefs.blitzAutoPan;
+              updatePref('blitzAutoPan', next);
               showSettingToast(next ? 'Auto-pan enabled' : 'Auto-pan disabled');
             }}
             personalBest={currentBlitzRecord}
@@ -2327,52 +2879,62 @@ export default function App() {
               setBlitzFinished(true);
               sfx.playComplete();
             }}
-            onReset={() => resetBlitz(poolSelection, blitzDuration)}
+            onReset={() => resetBlitz(poolSelection, prefs.blitzDuration)}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 700)}
             onSaveAsList={openSaveAsListModal}
           />
         )}
 
-        {/* Learn / Spaced Repetition Mode */}
+        {/* Multi-Track Learn / Spaced Repetition Mode */}
         {mode === 'learn' && (
           <LearnHud
             phase={learnPhase}
             pool={pool}
             selection={poolSelection}
             selectionLabel={selectionLabel}
-            srsStore={srsStore}
+            srsStore={activeSrsStore}
+            learnTrack={learnTrack}
+            onLearnTrackChange={(nextTrack) => {
+              updatePref('learnTrack', nextTrack);
+              lastLearnBatchIdsRef.current = new Set();
+              showSettingToast(
+                `Switched Learn deck to ${nextTrack.charAt(0).toUpperCase() + nextTrack.slice(1)}`,
+              );
+            }}
+            studyStreak={studyStreak}
+            nowMs={nowMs}
             dataset={dataset}
-            recallStyle={learnRecallStyle}
+            recallStyle={prefs.learnRecallStyle}
             onRecallStyleChange={(style) => {
-              setLearnRecallStyle(style);
+              updatePref('learnRecallStyle', style);
               showSettingToast(
                 style === 'mixed'
-                  ? 'Recall set to Mix (Pinpoint + Name It)'
+                  ? 'Recall set to Mix (Both)'
                   : style === 'pinpoint'
-                    ? 'Recall set to Pinpoint only'
-                    : 'Recall set to Name It only',
+                    ? 'Recall set to Globe click only'
+                    : 'Recall set to Typing only',
               );
             }}
-            batchSize={learnBatchSize}
+            batchSize={prefs.learnBatchSize}
             onBatchSizeChange={(sz) => {
-              setLearnBatchSize(sz);
+              updatePref('learnBatchSize', sz);
               showSettingToast(sz === 'all' ? 'Batch size set to All' : `Batch size set to ${sz}`);
             }}
-            snowballMix={learnSnowballMix}
+            snowballMix={prefs.learnSnowballMix}
             onSnowballMixChange={(enabled) => {
-              setLearnSnowballMix(enabled);
+              updatePref('learnSnowballMix', enabled);
               showSettingToast(
                 enabled
-                  ? 'Snowball mix enabled (blends known countries)'
-                  : 'Snowball mix disabled (new countries only)',
+                  ? 'Snowball mix enabled (blends known cards)'
+                  : 'Snowball mix disabled (new cards only)',
               );
             }}
-            drillFilter={learnDrillFilter}
+            drillFilter={prefs.learnDrillFilter}
             onDrillFilterChange={(filter) => {
-              setLearnDrillFilter(filter);
+              updatePref('learnDrillFilter', filter);
               showSettingToast(
                 filter === 'all-learned'
-                  ? 'Drill filter: All learned countries'
+                  ? 'Drill filter: All learned'
                   : `Drill filter: ${filter.charAt(0).toUpperCase() + filter.slice(1)}`,
               );
             }}
@@ -2415,6 +2977,7 @@ export default function App() {
             onStartNextLesson={(cluster) => startLearnLesson(cluster)}
             onStartDueReview={(cluster) => startLearnDueReview(cluster)}
             onStartDrillKnown={(filter) => startLearnDrillKnown(filter)}
+            onStartTroubleSpots={startLearnTroubleSpots}
             onPreviewCluster={(cluster) => {
               const cam = computeCameraForCountries(cluster.countries, dataset);
               globeRef.current?.flyTo(cam.lon, cam.lat, cam.distance, 720);
@@ -2429,11 +2992,12 @@ export default function App() {
             }}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
             onResetSrs={() => {
-              const empty = clearSrsStore();
-              srsStoreRef.current = empty;
+              const track = learnTrackRef.current;
+              const empty = clearSrsStore(track);
+              srsStoresRef.current = { ...srsStoresRef.current, [track]: empty };
               lastLearnBatchIdsRef.current = new Set();
-              setSrsStore(empty);
-              showToast('info', 'Spaced repetition progress reset', undefined, 2000);
+              setSrsStores(srsStoresRef.current);
+              showToast('info', `${track} spaced repetition deck reset`, undefined, 2000);
             }}
           />
         )}
@@ -2468,10 +3032,11 @@ export default function App() {
           />
         )}
 
-        {/* Random Country Fact Card shown after guessing a country (persists across auto-advance, spoiler-free) */}
+        {/* Random Country Fact Card (lazy-loaded, spoiler-free) */}
         {activeFact &&
           mode !== 'explore' &&
           !quizComplete &&
+          !(mode === 'daily' && Boolean(daily.completedRecord)) &&
           !(
             mode === 'learn' &&
             (learnPhase === 'hub' ||
@@ -2480,10 +3045,11 @@ export default function App() {
               Boolean(endlessIntroCountry) ||
               (learnPhase === 'practice' && learnAwaitingNext && learnLastWasCorrect === false))
           ) &&
+          !(isQuizMode(mode) && !awaitingNext && currentTarget?.id === activeFact.country.id) &&
           !(
-            (mode === 'pinpoint' || mode === 'identify' || mode === 'capitals') &&
-            !awaitingNext &&
-            currentTarget?.id === activeFact.country.id
+            mode === 'daily' &&
+            !daily.awaitingNext &&
+            daily.currentQuestion?.country.id === activeFact.country.id
           ) &&
           !(
             mode === 'learn' &&
@@ -2498,43 +3064,61 @@ export default function App() {
             />
           )}
 
-        {/* Subtle Bottom-Left Legend (visible in active quiz/blitz/learn modes) */}
-        {mode !== 'explore' && !quizComplete && !(mode === 'learn' && (learnPhase === 'hub' || learnPhase === 'complete')) && (
-          <div className="bottom-left-badge glass-panel">
-            {mode === 'blitz' ? (
-              <>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
-                  Found
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span className="legend-dot" style={{ background: 'var(--accent-coral)' }} />
-                  Missed
-                </span>
-              </>
-            ) : (
-              <>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
-                  1st try
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span className="legend-dot" style={{ background: '#eab308' }} />
-                  2nd
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span className="legend-dot" style={{ background: '#f97316' }} />
-                  3rd
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span className="legend-dot" style={{ background: 'var(--accent-coral)' }} />
-                  Missed
-                </span>
-              </>
-            )}
-            <span style={{ color: 'var(--text-muted)' }}>· Drag to spin, scroll to zoom</span>
-          </div>
-        )}
+        {/* Subtle Bottom-Left Legend */}
+        {mode !== 'explore' &&
+          !quizComplete &&
+          !(mode === 'daily' && Boolean(daily.completedRecord)) &&
+          !(mode === 'learn' && (learnPhase === 'hub' || learnPhase === 'complete')) && (
+            <div className="bottom-left-badge glass-panel">
+              {mode === 'blitz' ? (
+                <>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
+                    Found
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-coral)' }} />
+                    Missed
+                  </span>
+                </>
+              ) : mode === 'borders' ? (
+                <>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-sky)' }} />
+                    Start
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
+                    Connected
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-gold)' }} />
+                    Target
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
+                    1st try
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-try2)' }} />
+                    2nd
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-try3)' }} />
+                    3rd
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="legend-dot" style={{ background: 'var(--accent-coral)' }} />
+                    Missed
+                  </span>
+                </>
+              )}
+              <span style={{ color: 'var(--text-muted)' }}>· Drag to spin, scroll to zoom</span>
+            </div>
+          )}
 
         {/* Right-Bottom Globe Camera Controls */}
         <GlobeControls
@@ -2544,32 +3128,32 @@ export default function App() {
             const preset = getCameraForSelection(poolSelection, customLists);
             globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 700);
           }}
-          showMicrostateDots={showMicrostateDots}
+          showMicrostateDots={prefs.showMicrostateDots}
           onToggleMicrostateDots={() => {
-            const next = !showMicrostateDots;
-            setShowMicrostateDots(next);
+            const next = !prefs.showMicrostateDots;
+            updatePref('showMicrostateDots', next);
             showSettingToast(
               next ? 'Showing microstate locator rings' : 'Hiding microstate locator rings',
             );
           }}
-          showWaterLabels={showWaterLabels}
+          showWaterLabels={prefs.showWaterLabels}
           onToggleWaterLabels={() => {
-            const next = !showWaterLabels;
-            setShowWaterLabels(next);
+            const next = !prefs.showWaterLabels;
+            updatePref('showWaterLabels', next);
             showSettingToast(
               next ? 'Showing bodies of water labels' : 'Hiding bodies of water labels',
             );
           }}
           showLabelsToggle={mode === 'explore'}
-          labelsEnabled={exploreLabelsEnabled}
+          labelsEnabled={prefs.exploreLabelsEnabled}
           onToggleLabels={() => {
-            const next = !exploreLabelsEnabled;
-            setExploreLabelsEnabled(next);
+            const next = !prefs.exploreLabelsEnabled;
+            updatePref('exploreLabelsEnabled', next);
             showSettingToast(next ? 'Showing country labels' : 'Hiding country labels');
           }}
         />
 
-        {/* Global transient setting confirmation pill (visible in all modes/phases) */}
+        {/* Global transient setting confirmation pill */}
         {settingToast && (
           <div
             key={settingToast.id}
@@ -2596,6 +3180,7 @@ export default function App() {
             onSaveList={handleSaveCustomList}
             onDeleteList={handleDeleteCustomList}
             onPracticeList={handlePracticeCustomList}
+            onNotify={showSettingToast}
           />
         )}
 
@@ -2612,6 +3197,38 @@ export default function App() {
             }}
           />
         )}
+
+        {/* Settings, Accessibility & Backup Modal */}
+        {settingsModalOpen && (
+          <BackupModal
+            colorblindMode={prefs.colorblindMode}
+            onToggleColorblindMode={() => {
+              const next = !prefs.colorblindMode;
+              updatePref('colorblindMode', next);
+              showSettingToast(
+                next ? 'Colorblind-safe palette enabled' : 'Standard cartographic palette enabled',
+              );
+            }}
+            syncQuizToSrs={prefs.syncQuizToSrs}
+            onToggleSyncQuizToSrs={() => {
+              const next = !prefs.syncQuizToSrs;
+              updatePref('syncQuizToSrs', next);
+              showSettingToast(
+                next ? 'Quiz results now sync to Learn SRS' : 'Quiz results no longer update SRS',
+              );
+            }}
+            showCapitalPins={prefs.showCapitalPins}
+            onToggleShowCapitalPins={() => {
+              const next = !prefs.showCapitalPins;
+              updatePref('showCapitalPins', next);
+              showSettingToast(
+                next ? 'Showing capital city pins on globe' : 'Hiding capital city pins',
+              );
+            }}
+            onImportSuccess={handleImportBackup}
+            onClose={() => setSettingsModalOpen(false)}
+          />
+        )}
       </div>
 
       {/* Crisp Spoiler-Free Hover Tooltip */}
@@ -2623,7 +3240,7 @@ export default function App() {
             top: Math.max(40, hoverInfo.clientY),
           }}
         >
-          {tooltipContent.flag && <span>{tooltipContent.flag}</span>}
+          {tooltipContent.iso2 && <CountryFlag iso2={tooltipContent.iso2} size="xs" />}
           <span>{tooltipContent.label}</span>
           {tooltipContent.sub && (
             <span className="globe-tooltip-sub">· {tooltipContent.sub}</span>

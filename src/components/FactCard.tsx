@@ -1,10 +1,12 @@
 import { Shuffle, Sparkles, X } from 'lucide-react';
-import { iso2ToFlag, type CountryMeta } from '../data/countries';
+import type { CountryMeta } from '../data/countries';
+import type { CountryFact, FactCategory } from '../data/countryFacts';
 import {
-  getCountryFacts,
-  type CountryFact,
-  type FactCategory,
-} from '../data/countryFacts';
+  getCountryFactCountSync,
+  pickRandomCountryFactAsync,
+  pickRandomCountryFactSync,
+} from '../data/factsLoader';
+import { CountryFlag } from './CountryFlag';
 
 export const FACT_CATEGORY_LABELS: Record<FactCategory, string> = {
   geography: 'Geography',
@@ -16,32 +18,7 @@ export const FACT_CATEGORY_LABELS: Record<FactCategory, string> = {
   quirky: 'Quirky',
 };
 
-/** Track last shown fact index per country so consecutive views always feel fresh */
-const lastFactIndexByIso2 = new Map<string, number>();
-
-export function pickRandomCountryFact(
-  iso2: string | undefined,
-  avoidText?: string,
-): CountryFact | null {
-  const facts = getCountryFacts(iso2);
-  if (facts.length === 0) return null;
-  if (facts.length === 1) return facts[0];
-
-  const key = (iso2 ?? '').toUpperCase();
-  const prevIdx = lastFactIndexByIso2.get(key);
-
-  const candidates: number[] = [];
-  for (let i = 0; i < facts.length; i++) {
-    if (i === prevIdx) continue;
-    if (avoidText && facts[i].text === avoidText) continue;
-    candidates.push(i);
-  }
-
-  const pool = candidates.length > 0 ? candidates : facts.map((_, i) => i);
-  const chosenIdx = pool[Math.floor(Math.random() * pool.length)];
-  lastFactIndexByIso2.set(key, chosenIdx);
-  return facts[chosenIdx];
-}
+export { pickRandomCountryFactAsync, pickRandomCountryFactSync as pickRandomCountryFact };
 
 export interface ActiveCountryFact {
   id: number;
@@ -57,7 +34,7 @@ interface FactCardProps {
 
 export function FactCard({ activeFact, onAnotherFact, onDismiss }: FactCardProps) {
   const { country, fact } = activeFact;
-  const totalForCountry = getCountryFacts(country.iso2).length;
+  const totalForCountry = getCountryFactCountSync(country.iso2);
 
   return (
     <aside
@@ -67,9 +44,7 @@ export function FactCard({ activeFact, onAnotherFact, onDismiss }: FactCardProps
     >
       <div className="fact-card-header">
         <div className="fact-card-title-wrap">
-          <span className="fact-card-flag" aria-hidden="true">
-            {iso2ToFlag(country.iso2)}
-          </span>
+          <CountryFlag iso2={country.iso2} size="xs" />
           <strong className="fact-card-country">{country.name}</strong>
           <span className={`fact-cat-pill cat-${fact.category}`}>
             {FACT_CATEGORY_LABELS[fact.category]}

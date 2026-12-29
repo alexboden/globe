@@ -1,10 +1,22 @@
 import { COUNTRIES, COUNTRY_BY_ID, type Continent, type CountryMeta } from '../data/countries';
 import type { CustomList } from './customLists';
 
-export type GameMode = 'learn' | 'pinpoint' | 'identify' | 'capitals' | 'blitz' | 'explore';
+export type GameMode =
+  | 'learn'
+  | 'daily'
+  | 'pinpoint'
+  | 'identify'
+  | 'capitals'
+  | 'flags'
+  | 'borders'
+  | 'blitz'
+  | 'explore';
+
 export type RegionFilter = 'World' | Continent;
 export type PoolSelection = RegionFilter | `list:${string}`;
 export type CapitalsSubMode = 'name-capital' | 'find-globe';
+export type FlagsSubMode = 'name-country' | 'find-globe';
+export type BordersSubMode = 'chain' | 'neighbors';
 export type BlitzDuration = 0 | 180 | 300 | 600; // 0 = Unlimited, or seconds
 export type RoundLength = 10 | 20 | 'all';
 

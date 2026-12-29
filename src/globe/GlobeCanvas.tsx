@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
 import {
   GlobeEngine,
+  type CapitalPinData,
   type CountryState,
   type GlobeHoverEvent,
   type GlobeTheme,
@@ -15,11 +16,14 @@ export interface GlobeCanvasHandle {
   zoomBy: (factor: number) => void;
   resetView: () => void;
   flashWrongCountry: (key: string, durationMs?: number) => void;
+  showDistanceArc: (from: [number, number], to: [number, number], durationMs?: number) => void;
 }
 
 interface GlobeCanvasProps {
   theme: GlobeTheme;
+  colorblindMode?: boolean;
   countryStates: Map<string, CountryState>;
+  capitalPin?: CapitalPinData | null;
   showMicrostateDots: boolean;
   showLabels?: boolean;
   showWaterLabels?: boolean;
@@ -32,7 +36,9 @@ interface GlobeCanvasProps {
 export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(function GlobeCanvas(
   {
     theme,
+    colorblindMode = false,
     countryStates,
+    capitalPin = null,
     showMicrostateDots,
     showLabels = false,
     showWaterLabels = true,
@@ -72,8 +78,16 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
   }, [theme]);
 
   useEffect(() => {
+    engineRef.current?.setColorblindMode(colorblindMode);
+  }, [colorblindMode]);
+
+  useEffect(() => {
     engineRef.current?.setCountryStates(countryStates);
   }, [countryStates]);
+
+  useEffect(() => {
+    engineRef.current?.setCapitalPin(capitalPin);
+  }, [capitalPin]);
 
   useEffect(() => {
     engineRef.current?.setShowMicrostateDots(showMicrostateDots);
@@ -103,6 +117,7 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
     zoomBy: (factor) => engineRef.current?.zoomBy(factor),
     resetView: () => engineRef.current?.resetView(),
     flashWrongCountry: (key, dur) => engineRef.current?.flashWrongCountry(key, dur),
+    showDistanceArc: (from, to, dur) => engineRef.current?.showDistanceArc(from, to, dur),
   }));
 
   return <div ref={containerRef} className="globe-viewport" aria-label="Interactive 3D World Globe" />;

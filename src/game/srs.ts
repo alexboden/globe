@@ -1,13 +1,40 @@
 import { COUNTRIES, type Continent, type CountryMeta } from '../data/countries';
 import { geoDistanceKm, type WorldGeoDataset } from '../globe/geoData';
 
-const SRS_STORAGE_KEY = 'meridian_srs_v1';
+const SRS_STORAGE_KEYS: Record<LearnTrack, string> = {
+  countries: 'meridian_srs_v1',
+  capitals: 'meridian_srs_capitals_v1',
+  flags: 'meridian_srs_flags_v1',
+};
+const STUDY_ACTIVITY_KEY = 'meridian_study_activity_v1';
 
+export type LearnTrack = 'countries' | 'capitals' | 'flags';
 export type MasteryTier = 'new' | 'learning' | 'familiar' | 'mastered';
 export type SrsQuality = 'again' | 'hard' | 'good' | 'easy';
 export type LearnRecallStyle = 'pinpoint' | 'identify' | 'mixed';
 export type LearnBatchSize = 5 | 10 | 'all';
 export type DrillFilter = 'all-learned' | 'learning' | 'familiar' | 'mastered';
+
+export interface StudyActivityStore {
+  version: 1;
+  /** Map of YYYY-MM-DD (local date) -> number of reviews/answers logged that day */
+  days: Record<string, number>;
+  bestStreak: number;
+  updatedAt: number;
+}
+
+export interface StudyStreakSummary {
+  todayCount: number;
+  currentStreak: number;
+  bestStreak: number;
+  activeDaysTotal: number;
+}
+
+export interface SrsReviewForecast {
+  dueNow: number;
+  dueNext24h: number;
+  dueNext7d: number;
+}
 
 export interface SrsCard {
   countryId: string;
@@ -128,9 +155,10 @@ export function createEmptySrsStore(): SrsStore {
   };
 }
 
-export function loadSrsStore(): SrsStore {
+export function loadSrsStore(track: LearnTrack = 'countries'): SrsStore {
+  if (typeof window === 'undefined') return createEmptySrsStore();
   try {
-    const raw = localStorage.getItem(SRS_STORAGE_KEY);
+    const raw = localStorage.getItem(SRS_STORAGE_KEYS[track]);
     if (!raw) return createEmptySrsStore();
     const parsed = JSON.parse(raw) as Partial<SrsStore>;
     if (!parsed || typeof parsed !== 'object' || !parsed.cards || typeof parsed.cards !== 'object') {
@@ -147,22 +175,167 @@ export function loadSrsStore(): SrsStore {
   }
 }
 
-export function saveSrsStore(store: SrsStore): void {
+export function saveSrsStore(store: SrsStore, track: LearnTrack = 'countries'): void {
+  if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(SRS_STORAGE_KEY, JSON.stringify(store));
+    localStorage.setItem(SRS_STORAGE_KEYS[track], JSON.stringify(store));
   } catch {
     // Ignore storage quota / private-browsing errors
   }
 }
 
-export function clearSrsStore(): SrsStore {
+export function clearSrsStore(track: LearnTrack = 'countries'): SrsStore {
   const empty = createEmptySrsStore();
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(SRS_STORAGE_KEYS[track]);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return empty;
+}
+
+export function formatLocalDateKey(now = Date.now()): string {
+  const d = new Date(now);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function createEmptyStudyActivity(): StudyActivityStore {
+  return {
+    version: 1,
+    days: {},
+    bestStreak: 0,
+    updatedAt: Date.now(),
+  };
+}
+
+export function loadStudyActivity(): StudyActivityStore {
+  if (typeof window === 'undefined') return createEmptyStudyActivity();
   try {
-    localStorage.removeItem(SRS_STORAGE_KEY);
+    const raw = localStorage.getItem(STUDY_ACTIVITY_KEY);
+    if (!raw) return createEmptyStudyActivity();
+    const parsed = JSON.parse(raw) as Partial<StudyActivityStore>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.days || typeof parsed.days !== 'object') {
+      return createEmptyStudyActivity();
+    }
+    return {
+      version: 1,
+      days: parsed.days,
+      bestStreak: Number(parsed.bestStreak) || 0,
+      updatedAt: Number(parsed.updatedAt) || Date.now(),
+    };
+  } catch {
+    return createEmptyStudyActivity();
+  }
+}
+
+export function saveStudyActivity(store: StudyActivityStore): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(STUDY_ACTIVITY_KEY, JSON.stringify(store));
   } catch {
     // Ignore storage errors
   }
-  return empty;
+}
+
+export function getStudyStreakSummary(
+  store: StudyActivityStore,
+  now = Date.now(),
+): StudyStreakSummary {
+  const todayKey = formatLocalDateKey(now);
+  const todayCount = store.days[todayKey] ?? 0;
+
+  // Walk backwards from today (or yesterday if not yet studied today) to compute active streak
+  let currentStreak = 0;
+  const cursor = new Date(now);
+  cursor.setHours(12, 0, 0, 0);
+  if (todayCount === 0) {
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  while ((store.days[formatLocalDateKey(cursor.getTime())] ?? 0) > 0) {
+    currentStreak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+
+  return {
+    todayCount,
+    currentStreak,
+    bestStreak: Math.max(store.bestStreak, currentStreak),
+    activeDaysTotal: Object.values(store.days).filter((v) => v > 0).length,
+  };
+}
+
+export function recordStudyReview(
+  prev: StudyActivityStore,
+  count = 1,
+  now = Date.now(),
+): StudyActivityStore {
+  const key = formatLocalDateKey(now);
+  const nextDays = {
+    ...prev.days,
+    [key]: (prev.days[key] ?? 0) + Math.max(1, count),
+  };
+  const draft: StudyActivityStore = {
+    version: 1,
+    days: nextDays,
+    bestStreak: prev.bestStreak,
+    updatedAt: now,
+  };
+  const summary = getStudyStreakSummary(draft, now);
+  const next: StudyActivityStore = {
+    ...draft,
+    bestStreak: Math.max(prev.bestStreak, summary.currentStreak),
+  };
+  saveStudyActivity(next);
+  return next;
+}
+
+export function getSrsReviewForecast(
+  pool: CountryMeta[],
+  store: SrsStore,
+  now = Date.now(),
+): SrsReviewForecast {
+  const in24h = now + 24 * HOUR_MS;
+  const in7d = now + 7 * 24 * HOUR_MS;
+  let dueNow = 0;
+  let dueNext24h = 0;
+  let dueNext7d = 0;
+
+  for (const c of pool) {
+    const card = store.cards[c.id];
+    if (!card || card.reps === 0) continue;
+    if (card.nextReviewAt <= now) {
+      dueNow++;
+    } else if (card.nextReviewAt <= in24h) {
+      dueNext24h++;
+    } else if (card.nextReviewAt <= in7d) {
+      dueNext7d++;
+    }
+  }
+
+  return { dueNow, dueNext24h, dueNext7d };
+}
+
+export function getTroubleSpotCountries(
+  pool: CountryMeta[],
+  store: SrsStore,
+  limit = 15,
+): CountryMeta[] {
+  const scored = pool
+    .map((c) => ({ country: c, card: store.cards[c.id] }))
+    .filter(({ card }) => Boolean(card && card.reps > 0 && (card.lapses > 0 || card.ease < 2.15 || card.box <= 1)))
+    .sort((a, b) => {
+      const ca = a.card!;
+      const cb = b.card!;
+      if (cb.lapses !== ca.lapses) return cb.lapses - ca.lapses;
+      if (ca.ease !== cb.ease) return ca.ease - cb.ease;
+      return ca.box - cb.box;
+    });
+  return scored.slice(0, limit).map((x) => x.country);
 }
 
 export function getMasteryTier(card?: SrsCard | null): MasteryTier {
@@ -215,6 +388,7 @@ export function applySrsReview(
   countryId: string,
   quality: SrsQuality,
   now = Date.now(),
+  track: LearnTrack = 'countries',
 ): { store: SrsStore; card: SrsCard } {
   const prev = prevStore.cards[countryId];
   const baseEase = prev?.ease ?? 2.3;
@@ -275,7 +449,7 @@ export function applySrsReview(
     updatedAt: now,
   };
 
-  saveSrsStore(store);
+  saveSrsStore(store, track);
   return { store, card };
 }
 
@@ -284,6 +458,7 @@ export function deferRequeuedCard(
   prevStore: SrsStore,
   countryId: string,
   now = Date.now(),
+  track: LearnTrack = 'countries',
 ): { store: SrsStore; card: SrsCard } | null {
   const prev = prevStore.cards[countryId];
   if (!prev) return null;
@@ -304,7 +479,7 @@ export function deferRequeuedCard(
     },
     updatedAt: now,
   };
-  saveSrsStore(store);
+  saveSrsStore(store, track);
   return { store, card };
 }
 
@@ -313,6 +488,7 @@ export function markCountryAsKnown(
   prevStore: SrsStore,
   countryId: string,
   now = Date.now(),
+  track: LearnTrack = 'countries',
 ): { store: SrsStore; card: SrsCard } {
   const prev = prevStore.cards[countryId];
   const nextBox = Math.max(prev?.box ?? 0, 3);
@@ -339,7 +515,7 @@ export function markCountryAsKnown(
     updatedAt: now,
   };
 
-  saveSrsStore(store);
+  saveSrsStore(store, track);
   return { store, card };
 }
 

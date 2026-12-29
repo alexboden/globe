@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
@@ -6,7 +6,10 @@ import {
   Copy,
   Crosshair,
   Eye,
+  Flag,
+  GraduationCap,
   Landmark,
+  Link2,
   ListChecks,
   Pencil,
   Plus,
@@ -19,10 +22,10 @@ import {
   CONTINENTS,
   COUNTRIES,
   COUNTRY_BY_ID,
-  iso2ToFlag,
   normalizeGeoText,
   type Continent,
 } from '../data/countries';
+import { buildShareableListUrl } from '../game/backup';
 import {
   createCustomList,
   getStarterPresets,
@@ -31,12 +34,18 @@ import {
 } from '../game/customLists';
 import type { GameMode, PoolSelection } from '../game/types';
 import { getWorldGeoDataset } from '../globe/geoData';
+import { CountryFlag } from './CountryFlag';
 
 export interface SessionSnapshot {
   label: string;
   countryIds: string[];
   suggestedName: string;
 }
+
+type ListPracticeMode = Extract<
+  GameMode,
+  'learn' | 'pinpoint' | 'identify' | 'capitals' | 'flags' | 'blitz'
+>;
 
 interface ListsModalProps {
   lists: CustomList[];
@@ -48,9 +57,10 @@ interface ListsModalProps {
   onDeleteList: (listId: string) => void;
   onPracticeList: (
     listId: string,
-    targetMode?: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals' | 'blitz'>,
+    targetMode?: ListPracticeMode,
     savedList?: CustomList,
   ) => void;
+  onNotify?: (message: string) => void;
 }
 
 export function ListsModal({
@@ -62,9 +72,21 @@ export function ListsModal({
   onSaveList,
   onDeleteList,
   onPracticeList,
+  onNotify,
 }: ListsModalProps) {
   const dataset = useMemo(() => getWorldGeoDataset(), []);
   const presets = useMemo(() => getStarterPresets(dataset), [dataset]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState<boolean>(Boolean(initialDraft));
@@ -148,9 +170,7 @@ export function ListsModal({
     }
   };
 
-  const handleSave = (
-    andPracticeMode?: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals' | 'blitz'>,
-  ) => {
+  const handleSave = (andPracticeMode?: ListPracticeMode) => {
     const ids = [...draftIds];
     if (ids.length === 0) return;
 
@@ -284,12 +304,10 @@ export function ListsModal({
                 <div className="saved-lists-stack">
                   {lists.map((list) => {
                     const isActive = activeListId === list.id;
-                    const previewFlags = list.countryIds
+                    const previewCountries = list.countryIds
                       .slice(0, 8)
                       .map((id) => COUNTRY_BY_ID[id])
-                      .filter(Boolean)
-                      .map((c) => iso2ToFlag(c.iso2))
-                      .join(' ');
+                      .filter(Boolean);
                     return (
                       <div
                         key={list.id}
@@ -302,10 +320,12 @@ export function ListsModal({
                               <span className="stat-pill">{list.countryIds.length} countries</span>
                               {isActive && <span className="stat-pill emerald">Active</span>}
                             </div>
-                            <div style={{ fontSize: 14, marginTop: 4, opacity: 0.9 }}>
-                              {previewFlags}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 6, flexWrap: 'wrap' }}>
+                              {previewCountries.map((c) => (
+                                <CountryFlag key={c.id} iso2={c.iso2} size="xs" />
+                              ))}
                               {list.countryIds.length > 8 && (
-                                <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginLeft: 6 }}>
+                                <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginLeft: 4 }}>
                                   +{list.countryIds.length - 8} more
                                 </span>
                               )}
@@ -313,6 +333,19 @@ export function ListsModal({
                           </div>
 
                           <div style={{ display: 'flex', gap: 4 }}>
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              style={{ padding: 6 }}
+                              onClick={() => {
+                                const url = buildShareableListUrl(list);
+                                void navigator.clipboard?.writeText(url);
+                                onNotify?.(`Copied shareable link for "${list.name}"`);
+                              }}
+                              title="Copy shareable link for this list"
+                            >
+                              <Link2 size={14} />
+                            </button>
                             <button
                               type="button"
                               className="btn btn-ghost"
@@ -349,6 +382,17 @@ export function ListsModal({
                           </span>
                           <button
                             type="button"
+                            className="btn btn-primary"
+                            style={{ fontSize: 12, padding: '5px 10px' }}
+                            onClick={() => {
+                              onPracticeList(list.id, 'learn');
+                              onClose();
+                            }}
+                          >
+                            <GraduationCap size={13} /> Learn
+                          </button>
+                          <button
+                            type="button"
                             className="btn"
                             style={{ fontSize: 12, padding: '5px 10px' }}
                             onClick={() => {
@@ -379,6 +423,17 @@ export function ListsModal({
                             }}
                           >
                             <Landmark size={13} /> Capitals
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ fontSize: 12, padding: '5px 10px' }}
+                            onClick={() => {
+                              onPracticeList(list.id, 'flags');
+                              onClose();
+                            }}
+                          >
+                            <Flag size={13} /> Flags
                           </button>
                           <button
                             type="button"
@@ -547,7 +602,7 @@ export function ListsModal({
                     <span className="picker-check">
                       {checked && <Check size={11} strokeWidth={3} />}
                     </span>
-                    <span style={{ fontSize: 15 }}>{iso2ToFlag(c.iso2)}</span>
+                    <CountryFlag iso2={c.iso2} size="xs" />
                     <span className="picker-name">{c.name}</span>
                   </button>
                 );
@@ -580,6 +635,14 @@ export function ListsModal({
                   type="button"
                   className="btn btn-primary"
                   disabled={draftIds.size === 0}
+                  onClick={() => handleSave('learn')}
+                >
+                  <GraduationCap size={13} /> Learn
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={draftIds.size === 0}
                   onClick={() => handleSave('pinpoint')}
                 >
                   <Crosshair size={13} /> Pinpoint
@@ -599,6 +662,14 @@ export function ListsModal({
                   onClick={() => handleSave('capitals')}
                 >
                   <Landmark size={13} /> Capitals
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={draftIds.size === 0}
+                  onClick={() => handleSave('flags')}
+                >
+                  <Flag size={13} /> Flags
                 </button>
                 <button
                   type="button"

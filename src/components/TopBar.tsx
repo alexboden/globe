@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   BookmarkPlus,
+  CalendarDays,
   Check,
   ChevronDown,
   Compass,
   Crosshair,
   Eye,
+  Flag,
+  GitBranch,
   Globe2,
   GraduationCap,
   Landmark,
   ListChecks,
   Moon,
+  Settings2,
   Sun,
   Trophy,
   Volume2,
@@ -35,7 +39,9 @@ interface TopBarProps {
   onOpenListsModal: () => void;
   recordsCount: number;
   onOpenRecordsModal: () => void;
+  onOpenSettingsModal: () => void;
   srsDueCount?: number;
+  dailyCompletedToday?: boolean;
   theme: GlobeTheme;
   onToggleTheme: () => void;
   soundEnabled: boolean;
@@ -49,9 +55,12 @@ const MODE_ITEMS: {
   icon: typeof Crosshair;
 }[] = [
   { id: 'learn', label: 'Learn', desc: 'Spaced repetition & tours', icon: GraduationCap },
+  { id: 'daily', label: 'Daily', desc: '10-question daily expedition', icon: CalendarDays },
   { id: 'pinpoint', label: 'Pinpoint', desc: 'Click countries on globe', icon: Crosshair },
   { id: 'identify', label: 'Identify', desc: 'Name highlighted country', icon: Eye },
   { id: 'capitals', label: 'Capitals', desc: 'Match world capitals', icon: Landmark },
+  { id: 'flags', label: 'Flags', desc: 'Recognize world flags', icon: Flag },
+  { id: 'borders', label: 'Borders', desc: 'Border chains & neighbors', icon: GitBranch },
   { id: 'blitz', label: 'Name All', desc: 'Timed or untimed blitz', icon: ListChecks },
   { id: 'explore', label: 'Explore', desc: 'Interactive 3D atlas', icon: Compass },
 ];
@@ -70,7 +79,9 @@ export function TopBar({
   onOpenListsModal,
   recordsCount,
   onOpenRecordsModal,
+  onOpenSettingsModal,
   srsDueCount = 0,
+  dailyCompletedToday = false,
   theme,
   onToggleTheme,
   soundEnabled,
@@ -80,7 +91,7 @@ export function TopBar({
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const usingCustomList = isCustomListSelection(selection);
 
-  const activeItem = MODE_ITEMS.find((m) => m.id === mode) ?? MODE_ITEMS[1];
+  const activeItem = MODE_ITEMS.find((m) => m.id === mode) ?? MODE_ITEMS[0];
   const ActiveIcon = activeItem.icon;
 
   // Close mode menu on outside click or Escape
@@ -111,7 +122,7 @@ export function TopBar({
         <span className="brand-title">GLOBE</span>
       </div>
 
-      {/* Collapsible Mode Switcher: stays a single clean pill until clicked */}
+      {/* Collapsible Mode Switcher */}
       <nav ref={switcherRef} className="mode-switcher hud-interactive" aria-label="Game Modes">
         <button
           type="button"
@@ -130,7 +141,7 @@ export function TopBar({
           ) : srsDueCount > 0 ? (
             <span
               className="mode-due-dot"
-              title={`${srsDueCount} countries due for spaced-repetition review`}
+              title={`${srsDueCount} cards due for spaced-repetition review`}
             />
           ) : null}
           <ChevronDown size={14} className={`mode-trigger-chevron ${menuOpen ? 'open' : ''}`} />
@@ -162,6 +173,9 @@ export function TopBar({
                         <span className="tab-due-badge">
                           {srsDueCount > 99 ? '99+' : srsDueCount} due
                         </span>
+                      )}
+                      {id === 'daily' && !dailyCompletedToday && (
+                        <span className="tab-due-badge daily-new-badge">New</span>
                       )}
                     </span>
                     <span className="mode-menu-desc">{desc}</span>
@@ -227,6 +241,16 @@ export function TopBar({
           aria-label="View personal records"
         >
           <Trophy size={16} />
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn glass-panel"
+          onClick={onOpenSettingsModal}
+          title="Settings, accessibility & data backup"
+          aria-label="Open settings and backup"
+        >
+          <Settings2 size={16} />
         </button>
 
         <button

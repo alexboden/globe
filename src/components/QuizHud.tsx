@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Crosshair,
   Eye,
+  Flag,
   Flame,
   Lightbulb,
   LocateFixed,
@@ -13,20 +14,24 @@ import {
   Trophy,
   XCircle,
 } from 'lucide-react';
-import { iso2ToFlag, normalizeGeoText, type CountryMeta } from '../data/countries';
+import { normalizeGeoText, type CountryMeta } from '../data/countries';
 import type { QuizRecord } from '../game/records';
 import type {
   CapitalsSubMode,
   FeedbackMessage,
+  FlagsSubMode,
   GameMode,
   RoundLength,
 } from '../game/types';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
+import { CountryFlag } from './CountryFlag';
 
 interface QuizHudProps {
-  mode: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals'>;
+  mode: Extract<GameMode, 'pinpoint' | 'identify' | 'capitals' | 'flags'>;
   capitalsSubMode: CapitalsSubMode;
   onCapitalsSubModeChange: (sub: CapitalsSubMode) => void;
+  flagsSubMode: FlagsSubMode;
+  onFlagsSubModeChange: (sub: FlagsSubMode) => void;
   roundLength: RoundLength;
   onRoundLengthChange: (len: RoundLength) => void;
   currentTarget: CountryMeta | null;
@@ -55,6 +60,8 @@ export function QuizHud({
   mode,
   capitalsSubMode,
   onCapitalsSubModeChange,
+  flagsSubMode,
+  onFlagsSubModeChange,
   roundLength,
   onRoundLengthChange,
   currentTarget,
@@ -85,7 +92,9 @@ export function QuizHud({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const isTypingMode =
-    mode === 'identify' || (mode === 'capitals' && capitalsSubMode === 'name-capital');
+    mode === 'identify' ||
+    (mode === 'capitals' && capitalsSubMode === 'name-capital') ||
+    (mode === 'flags' && flagsSubMode === 'name-country');
   const isGlobeClickMode = !isTypingMode;
 
   // Reset input & focus on new question
@@ -95,7 +104,7 @@ export function QuizHud({
     if (isTypingMode && !awaitingNext) {
       setTimeout(() => inputRef.current?.focus(), 30);
     }
-  }, [questionIndex, mode, capitalsSubMode, isTypingMode, awaitingNext]);
+  }, [questionIndex, mode, capitalsSubMode, flagsSubMode, isTypingMode, awaitingNext]);
 
   // Engage input automatically if user starts typing anywhere (e.g. after spinning the globe)
   useTypeToFocus({
@@ -111,18 +120,60 @@ export function QuizHud({
     },
   });
 
-  // Allow pressing Enter to advance when awaiting next question
+  // Unified keyboard shortcuts matching Learn mode: H / ⌥H Hint, R / ⌥R Reveal, ⌥C Recenter, Enter/Space Next
   useEffect(() => {
-    if (!awaitingNext) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        onNextQuestion();
+      if (document.querySelector('.modal-backdrop')) return;
+      const inInput =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement;
+
+      if (awaitingNext) {
+        if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+          e.preventDefault();
+          onNextQuestion();
+        }
+        return;
+      }
+
+      if (e.altKey && !e.metaKey && !e.ctrlKey) {
+        if (e.code === 'KeyH' && hintLevel < 2) {
+          e.preventDefault();
+          onRequestHint();
+        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
+          e.preventDefault();
+          onRevealOrSkip();
+        } else if (e.code === 'KeyC' && isTypingMode && mode !== 'flags') {
+          e.preventDefault();
+          onRecenter();
+        }
+        return;
+      }
+
+      if (isGlobeClickMode && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.code === 'KeyH' && hintLevel < 2) {
+          e.preventDefault();
+          onRequestHint();
+        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
+          e.preventDefault();
+          onRevealOrSkip();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [awaitingNext, onNextQuestion]);
+  }, [
+    awaitingNext,
+    isTypingMode,
+    isGlobeClickMode,
+    mode,
+    hintLevel,
+    onNextQuestion,
+    onRequestHint,
+    onRevealOrSkip,
+    onRecenter,
+  ]);
 
   const suggestions = useMemo(() => {
     if (!showSuggestions || !isTypingMode || awaitingNext) return [];
@@ -134,12 +185,12 @@ export function QuizHud({
       const label = mode === 'capitals' ? c.capital : c.name;
       const key = normalizeGeoText(label);
       if (seen.has(key)) continue;
-      if (key.includes(norm) || (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm))) {
+      if (
+        key.includes(norm) ||
+        (mode !== 'capitals' && (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm)))
+      ) {
         seen.add(key);
-        list.push({
-          label,
-          sub: mode === 'capitals' ? c.continent : c.continent,
-        });
+        list.push({ label, sub: c.continent });
       }
       if (list.length >= 6) break;
     }
@@ -165,12 +216,15 @@ export function QuizHud({
 
   if (!currentTarget) return null;
 
-  const progressPct = totalQuestions > 0 ? Math.min(100, ((questionIndex + (awaitingNext ? 1 : 0)) / totalQuestions) * 100) : 0;
+  const progressPct =
+    totalQuestions > 0
+      ? Math.min(100, ((questionIndex + (awaitingNext ? 1 : 0)) / totalQuestions) * 100)
+      : 0;
 
   // Build progressive hint pills
   const hints: string[] = [];
   if (hintLevel >= 1) {
-    if (mode === 'pinpoint') {
+    if (mode === 'pinpoint' || mode === 'flags') {
       hints.push(`Region: ${currentTarget.subregion} (${currentTarget.continent})`);
     } else if (mode === 'identify') {
       hints.push(`Region: ${currentTarget.subregion}`);
@@ -186,6 +240,9 @@ export function QuizHud({
     } else if (mode === 'identify') {
       hints.push(`Capital: ${currentTarget.capital}`);
       hints.push(`Starts with "${currentTarget.name[0]}"`);
+    } else if (mode === 'flags') {
+      hints.push(`Capital: ${currentTarget.capital}`);
+      if (flagsSubMode === 'name-country') hints.push(`Starts with "${currentTarget.name[0]}"`);
     } else if (mode === 'capitals' && capitalsSubMode === 'name-capital') {
       const reveal = currentTarget.capital
         .split(' ')
@@ -224,6 +281,16 @@ export function QuizHud({
                   <Crosshair size={13} /> Pinpoint Capital on Globe
                 </>
               )}
+              {mode === 'flags' && flagsSubMode === 'name-country' && (
+                <>
+                  <Flag size={13} /> Name Country From Flag
+                </>
+              )}
+              {mode === 'flags' && flagsSubMode === 'find-globe' && (
+                <>
+                  <Flag size={13} /> Find Flag on Globe
+                </>
+              )}
             </span>
 
             <div className="stat-pills">
@@ -240,6 +307,25 @@ export function QuizHud({
                     type="button"
                     className={`seg-btn ${capitalsSubMode === 'find-globe' ? 'active' : ''}`}
                     onClick={() => onCapitalsSubModeChange('find-globe')}
+                  >
+                    Click Globe
+                  </button>
+                </div>
+              )}
+
+              {mode === 'flags' && (
+                <div className="segmented-control" role="group" aria-label="Flags sub-mode">
+                  <button
+                    type="button"
+                    className={`seg-btn ${flagsSubMode === 'name-country' ? 'active' : ''}`}
+                    onClick={() => onFlagsSubModeChange('name-country')}
+                  >
+                    Type Name
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${flagsSubMode === 'find-globe' ? 'active' : ''}`}
+                    onClick={() => onFlagsSubModeChange('find-globe')}
                   >
                     Click Globe
                   </button>
@@ -282,11 +368,13 @@ export function QuizHud({
           {/* Main target heading row */}
           <div className="prompt-main-row">
             <div className="prompt-target-wrap">
-              {(mode === 'pinpoint' || (mode === 'capitals' && capitalsSubMode === 'name-capital') || awaitingNext) && (
-                <span className="flag-badge" aria-hidden="true">
-                  {iso2ToFlag(currentTarget.iso2)}
-                </span>
-              )}
+              {mode === 'flags' ? (
+                <CountryFlag iso2={currentTarget.iso2} size="hero" />
+              ) : mode === 'pinpoint' ||
+                (mode === 'capitals' && capitalsSubMode === 'name-capital') ||
+                awaitingNext ? (
+                <CountryFlag iso2={currentTarget.iso2} size="lg" />
+              ) : null}
 
               <div>
                 {mode === 'pinpoint' && (
@@ -336,18 +424,53 @@ export function QuizHud({
                   <>
                     <h1 className="prompt-target-text">{currentTarget.capital}</h1>
                     <div className="prompt-subtext">
+                      {awaitingNext ? (
+                        `Capital of ${currentTarget.name} · ${currentTarget.subregion}`
+                      ) : (
+                        <>
+                          Find the country with this capital on the globe{' · '}
+                          <span className="strike-dots">
+                            {Array.from({ length: maxAttempts }).map((_, i) => (
+                              <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
+                            ))}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {mode === 'flags' && flagsSubMode === 'name-country' && (
+                  <>
+                    <h1 className="prompt-target-text">
+                      {awaitingNext ? currentTarget.name : 'Which country owns this flag?'}
+                    </h1>
+                    <div className="prompt-subtext">
                       {awaitingNext
-                        ? `Capital of ${currentTarget.name} · ${currentTarget.subregion}`
-                        : (
-                          <>
-                            Find the country with this capital on the globe{' · '}
-                            <span className="strike-dots">
-                              {Array.from({ length: maxAttempts }).map((_, i) => (
-                                <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
-                              ))}
-                            </span>
-                          </>
-                        )}
+                        ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
+                        : 'Start typing anywhere to answer'}
+                    </div>
+                  </>
+                )}
+
+                {mode === 'flags' && flagsSubMode === 'find-globe' && (
+                  <>
+                    <h1 className="prompt-target-text">
+                      {awaitingNext ? currentTarget.name : 'Find this country on the globe'}
+                    </h1>
+                    <div className="prompt-subtext">
+                      {awaitingNext ? (
+                        `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
+                      ) : (
+                        <>
+                          Click the matching country on the 3D globe{' · '}
+                          <span className="strike-dots">
+                            {Array.from({ length: maxAttempts }).map((_, i) => (
+                              <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
+                            ))}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </>
                 )}
@@ -355,12 +478,12 @@ export function QuizHud({
             </div>
 
             <div className="prompt-actions">
-              {!isGlobeClickMode && (
+              {!isGlobeClickMode && mode !== 'flags' && (
                 <button
                   type="button"
                   className="btn"
                   onClick={onRecenter}
-                  title="Re-center camera on target country"
+                  title="Re-center camera on target country (⌥C)"
                 >
                   <LocateFixed size={15} />
                 </button>
@@ -373,25 +496,28 @@ export function QuizHud({
                     className="btn"
                     onClick={onRequestHint}
                     disabled={hintLevel >= 2}
-                    title="Get a hint"
+                    title={isTypingMode ? 'Get a hint (⌥H)' : 'Get a hint (H)'}
                   >
                     <Lightbulb size={15} />
                     <span>Hint</span>
+                    <kbd className="kbd-hint">{isTypingMode ? '⌥H' : 'H'}</kbd>
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost"
                     onClick={onRevealOrSkip}
-                    title="Reveal answer and continue"
+                    title={isTypingMode ? 'Reveal answer (⌥R)' : 'Reveal answer (R)'}
                   >
                     <SkipForward size={15} />
                     <span>Reveal</span>
+                    <kbd className="kbd-hint">{isTypingMode ? '⌥R' : 'R'}</kbd>
                   </button>
                 </>
               ) : (
                 <button type="button" className="btn btn-primary" onClick={onNextQuestion}>
                   <span>{questionIndex + 1 >= totalQuestions ? 'View Results' : 'Next'}</span>
                   <ArrowRight size={15} />
+                  <kbd className="kbd-hint dark">{isTypingMode ? '↵' : 'Space'}</kbd>
                 </button>
               )}
 
@@ -441,7 +567,7 @@ export function QuizHud({
         )}
       </div>
 
-      {/* Floating Bottom Input Bar for Identify & Name Capital modes */}
+      {/* Floating Bottom Input Bar for Identify, Name Capital & Name Flag modes */}
       {isTypingMode && (
         <div className="bottom-dock hud-interactive">
           {suggestions.length > 0 && (
@@ -510,7 +636,7 @@ export function QuizHud({
 
             <button
               type="button"
-              className={`btn btn-ghost`}
+              className="btn btn-ghost"
               style={{
                 fontSize: 11.5,
                 padding: '5px 9px',

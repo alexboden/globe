@@ -11,10 +11,13 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { CONTINENTS, iso2ToFlag, type CountryMeta } from '../data/countries';
+import { CONTINENTS, type CountryMeta } from '../data/countries';
 import type { BlitzRecord } from '../game/records';
 import { formatTime, type BlitzDuration, type FeedbackMessage } from '../game/types';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
+import { CountryFlag } from './CountryFlag';
+
+export type BlitzAutoMatchResult = 'matched' | 'defer' | 'none';
 
 interface BlitzHudProps {
   pool: CountryMeta[];
@@ -28,7 +31,7 @@ interface BlitzHudProps {
   personalBest?: BlitzRecord | null;
   recordBadges?: string[];
   feedback: FeedbackMessage | null;
-  onInputChange: (value: string) => boolean;
+  onInputChange: (value: string) => BlitzAutoMatchResult;
   onSubmitInput: (value: string) => boolean;
   onGiveUp: () => void;
   onReset: () => void;
@@ -66,10 +69,42 @@ export function BlitzHud({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [shake, setShake] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const deferMatchTimerRef = useRef<number | null>(null);
+
+  const clearDeferTimer = () => {
+    if (deferMatchTimerRef.current !== null) {
+      window.clearTimeout(deferMatchTimerRef.current);
+      deferMatchTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearDeferTimer(), []);
+
+  const handleTypingValue = (next: string) => {
+    clearDeferTimer();
+    const res = onInputChange(next);
+    if (res === 'matched') {
+      setInputValue('');
+      return;
+    }
+    setInputValue(next);
+    if (res === 'defer') {
+      // Exact match is also a prefix of another unfound country (e.g. "Niger" -> "Nigeria");
+      // give the user 480ms to keep typing before claiming the shorter name!
+      deferMatchTimerRef.current = window.setTimeout(() => {
+        deferMatchTimerRef.current = null;
+        if (onSubmitInput(next)) {
+          setInputValue('');
+        }
+      }, 480);
+    }
+  };
 
   useEffect(() => {
     if (!finished) {
       inputRef.current?.focus();
+    } else {
+      clearDeferTimer();
     }
   }, [finished, duration]);
 
@@ -77,11 +112,10 @@ export function BlitzHud({
     enabled: !finished,
     inputRef,
     onChar: (ch) => {
-      const next = inputValue + ch;
-      const instant = onInputChange(next);
-      setInputValue(instant ? '' : next);
+      handleTypingValue(inputValue + ch);
     },
     onBackspace: () => {
+      clearDeferTimer();
       setInputValue((prev) => prev.slice(0, -1));
     },
   });
@@ -292,7 +326,7 @@ export function BlitzHud({
                           onClick={() => onFlyToCountry(c.id)}
                           title={`${c.name} — Capital: ${c.capital}`}
                         >
-                          {iso2ToFlag(c.iso2)} {c.name}
+                          <CountryFlag iso2={c.iso2} size="xs" /> {c.name}
                         </button>
                       ))}
                       {finished &&
@@ -304,7 +338,7 @@ export function BlitzHud({
                             onClick={() => onFlyToCountry(c.id)}
                             title={`Missed: ${c.name} — Capital: ${c.capital}`}
                           >
-                            {iso2ToFlag(c.iso2)} {c.name}
+                            <CountryFlag iso2={c.iso2} size="xs" /> {c.name}
                           </button>
                         ))}
                     </div>
@@ -356,6 +390,7 @@ export function BlitzHud({
             className={`input-dock-card glass-panel ${shake ? 'shake' : ''}`}
             onSubmit={(e) => {
               e.preventDefault();
+              clearDeferTimer();
               if (!inputValue.trim()) return;
               const matched = onSubmitInput(inputValue);
               if (matched) {
@@ -373,13 +408,7 @@ export function BlitzHud({
               className="geo-input"
               value={inputValue}
               onChange={(e) => {
-                const next = e.target.value;
-                const autoMatched = onInputChange(next);
-                if (autoMatched) {
-                  setInputValue('');
-                } else {
-                  setInputValue(next);
-                }
+                handleTypingValue(e.target.value);
               }}
               placeholder="Type a country name (auto-matches as you type)..."
               autoComplete="off"

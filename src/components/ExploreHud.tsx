@@ -15,7 +15,6 @@ import {
 import {
   COUNTRIES,
   COUNTRY_BY_ID,
-  iso2ToFlag,
   normalizeGeoText,
 } from '../data/countries';
 import type { CustomList } from '../game/customLists';
@@ -32,8 +31,10 @@ import {
   type ExploreEntity,
 } from '../data/countryInfo';
 import type { CountryFact } from '../data/countryFacts';
+import { pickRandomCountryFactAsync } from '../data/factsLoader';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
-import { FACT_CATEGORY_LABELS, pickRandomCountryFact } from './FactCard';
+import { CountryFlag } from './CountryFlag';
+import { FACT_CATEGORY_LABELS } from './FactCard';
 
 interface ExploreHudProps {
   selectedEntity: ExploreEntity | null;
@@ -140,8 +141,14 @@ export function ExploreHud({
     setEnrichedState({ key, data: getBaseEnrichedCountryInfo(selectedEntity) });
     setExpandedExtract(false);
     setListMenuOpen(false);
-    const pickedFact = pickRandomCountryFact(selectedEntity.iso2);
-    setExploreFactState(pickedFact ? { key, fact: pickedFact } : null);
+    setExploreFactState(null);
+    pickRandomCountryFactAsync(selectedEntity.iso2)
+      .then((picked) => {
+        if (!controller.signal.aborted && picked) {
+          setExploreFactState({ key, fact: picked });
+        }
+      })
+      .catch(() => {});
 
     fetchEnrichedCountryInfo(selectedEntity, controller.signal)
       .then((data) => {
@@ -234,7 +241,7 @@ export function ExploreHud({
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <span>{item.iso2 ? iso2ToFlag(item.iso2) : '🗺️'}</span>
+                  <CountryFlag iso2={item.iso2} size="xs" />
                   <strong>{item.name}</strong>
                 </span>
                 <span className="suggestion-sub">
@@ -251,9 +258,7 @@ export function ExploreHud({
         <aside className="explore-card glass-panel hud-interactive" aria-label="Location dossier">
           <div className="explore-header">
             <div className="explore-title-wrap">
-              <span className="flag-badge">
-                {selectedEntity.iso2 ? iso2ToFlag(selectedEntity.iso2) : '🗺️'}
-              </span>
+              <CountryFlag iso2={selectedEntity.iso2} size="lg" />
               <div>
                 <h2 className="explore-title">{selectedEntity.name}</h2>
                 <div className="explore-subtitle-row">
@@ -339,10 +344,13 @@ export function ExploreHud({
                   type="button"
                   className="btn btn-ghost fact-icon-btn"
                   onClick={() => {
-                    const next = pickRandomCountryFact(selectedEntity.iso2, activeExploreFact.text);
-                    if (next) {
-                      setExploreFactState({ key: selectedEntity.featureKey, fact: next });
-                    }
+                    void pickRandomCountryFactAsync(selectedEntity.iso2, activeExploreFact.text).then(
+                      (next) => {
+                        if (next) {
+                          setExploreFactState({ key: selectedEntity.featureKey, fact: next });
+                        }
+                      },
+                    );
                   }}
                   title="Another fun fact"
                   aria-label="Another fun fact"
@@ -432,7 +440,7 @@ export function ExploreHud({
                 onClick={() => onSelectCountryById(parentCountry.id)}
                 title={`Fly to ${parentCountry.name}`}
               >
-                <span>{iso2ToFlag(parentCountry.iso2)}</span>
+                <CountryFlag iso2={parentCountry.iso2} size="xs" />
                 <span>{parentCountry.name}</span>
               </button>
             )}

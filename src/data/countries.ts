@@ -1869,10 +1869,13 @@ function getCapitalAcceptedStrings(c: CountryMeta): string[] {
   return [...out];
 }
 
-/** Precomputed exact-match lookup map (normalized key -> matching countries) */
+/** Precomputed accepted normalized strings per country ID (zero per-keystroke allocations) */
+const ACCEPTED_STRINGS_BY_ID = new Map<string, string[]>();
 const EXACT_COUNTRY_LOOKUP = new Map<string, CountryMeta[]>();
 for (const c of COUNTRIES) {
-  for (const key of getCountryAcceptedStrings(c)) {
+  const accepted = getCountryAcceptedStrings(c);
+  ACCEPTED_STRINGS_BY_ID.set(c.id, accepted);
+  for (const key of accepted) {
     const list = EXACT_COUNTRY_LOOKUP.get(key) ?? [];
     if (!list.includes(c)) list.push(c);
     EXACT_COUNTRY_LOOKUP.set(key, list);
@@ -1887,22 +1890,52 @@ export function matchCountryExact(
 ): CountryMeta | null {
   const norm = normalizeGeoText(input);
   if (!norm) return null;
-  const poolIds = new Set(pool.map((p) => p.id));
   const hits = EXACT_COUNTRY_LOOKUP.get(norm);
   if (!hits) return null;
-  for (const hit of hits) {
-    if (poolIds.has(hit.id) && !(excludeIds && excludeIds.has(hit.id))) {
+  const isFullWorld = pool === COUNTRIES;
+  for (let i = 0; i < hits.length; i++) {
+    const hit = hits[i];
+    if (excludeIds && excludeIds.has(hit.id)) continue;
+    if (isFullWorld || pool.some((p) => p.id === hit.id)) {
       return hit;
     }
   }
   return null;
 }
 
+/**
+ * Returns true if `input` is a strict prefix of any *other* unfound country name/alias in `pool`.
+ * Prevents instant auto-match from clearing the input mid-word (e.g. typing "Niger" on the way to
+ * "Nigeria", "Guinea" on the way to "Guinea-Bissau", or "Dominica" -> "Dominican Republic").
+ */
+export function isPrefixOfAnotherUnfoundCountry(
+  input: string,
+  matchedCountryId: string,
+  pool: CountryMeta[] = COUNTRIES,
+  excludeIds?: Set<string>,
+): boolean {
+  const norm = normalizeGeoText(input);
+  if (!norm) return false;
+  for (let i = 0; i < pool.length; i++) {
+    const c = pool[i];
+    if (c.id === matchedCountryId) continue;
+    if (excludeIds && excludeIds.has(c.id)) continue;
+    const accepted = ACCEPTED_STRINGS_BY_ID.get(c.id) ?? getCountryAcceptedStrings(c);
+    for (let j = 0; j < accepted.length; j++) {
+      const cand = accepted[j];
+      if (cand.length > norm.length && cand.startsWith(norm)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Forgiving match on submit (Enter) for Identify mode */
 export function isCountryMatch(input: string, target: CountryMeta): boolean {
   const norm = normalizeGeoText(input);
   if (!norm) return false;
-  const candidates = getCountryAcceptedStrings(target);
+  const candidates = ACCEPTED_STRINGS_BY_ID.get(target.id) ?? getCountryAcceptedStrings(target);
   for (const cand of candidates) {
     if (norm === cand) return true;
     // Allow 1 typo for >= 6 chars, 2 typos for >= 11 chars
@@ -1934,7 +1967,8 @@ export function matchCountryFuzzy(input: string, pool: CountryMeta[]): CountryMe
   let best: CountryMeta | null = null;
   let bestDist = 99;
   for (const c of pool) {
-    for (const cand of getCountryAcceptedStrings(c)) {
+    const candidates = ACCEPTED_STRINGS_BY_ID.get(c.id) ?? getCountryAcceptedStrings(c);
+    for (const cand of candidates) {
       const maxDist = cand.length >= 11 ? 2 : cand.length >= 6 ? 1 : 0;
       if (maxDist === 0) continue;
       const d = editDistance(norm, cand);

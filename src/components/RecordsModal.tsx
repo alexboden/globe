@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Award, Clock, Flame, RotateCcw, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import {
   formatBlitzDurationLabel,
@@ -31,6 +31,17 @@ function formatRelativeDate(ts: number): string {
 export function RecordsModal({ records, onClose, onClearRecords }: RecordsModalProps) {
   const [tab, setTab] = useState<RecordsTab>('all');
   const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const quizList = useMemo<QuizRecord[]>(() => {
     const all = Object.values(records.quiz);
@@ -116,6 +127,7 @@ export function RecordsModal({ records, onClose, onClearRecords }: RecordsModalP
                   ['pinpoint', 'Pinpoint'],
                   ['identify', 'Identify'],
                   ['capitals', 'Capitals'],
+                  ['flags', 'Flags'],
                   ['blitz', 'Name All'],
                 ] as [RecordsTab, string][]
               ).map(([id, label]) => (
@@ -146,7 +158,7 @@ export function RecordsModal({ records, onClose, onClearRecords }: RecordsModalP
                   <div className="record-row-top">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span className="record-mode-pill">
-                        {formatModeLabel(rec.mode, rec.capitalsSubMode)}
+                        {formatModeLabel(rec.mode, rec.capitalsSubMode, rec.flagsSubMode)}
                       </span>
                       <strong style={{ fontSize: 14 }}>{rec.selectionLabel}</strong>
                       <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>

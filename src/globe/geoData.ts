@@ -363,8 +363,11 @@ export function pickGlobeFeature(
   let closestOceanMicro: GlobeFeature | null = null;
   let closestOceanMicroRad = (microstateToleranceDeg * Math.PI) / 180;
 
+  const maxLatDeg = microstateToleranceDeg + 0.5;
   for (let i = 0; i < dataset.microstates.length; i++) {
     const ms = dataset.microstates[i];
+    // Fast latitude pre-reject avoids expensive spherical trig on distant microstates
+    if (Math.abs(lat - ms.focusCenter[1]) > maxLatDeg) continue;
     const d = geoDistance(pt, ms.focusCenter);
     if (ms.area < 4e-5 && d < closestTinyRad) {
       closestTinyRad = d;

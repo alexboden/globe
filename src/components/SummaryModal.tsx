@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { BookmarkPlus, Flame, MapPin, RotateCcw, Sparkles, Target, Trophy } from 'lucide-react';
-import { iso2ToFlag, type CountryMeta } from '../data/countries';
+import { type CountryMeta } from '../data/countries';
 import type { QuizRecord } from '../game/records';
 import { formatTime, type QuizQuestionResult } from '../game/types';
+import { CountryFlag } from './CountryFlag';
 
 type ReviewFilter = 'not-first' | 'missed' | 'missed-or-third' | 'multi-try';
 
@@ -223,7 +224,7 @@ export function SummaryModal({
                   onClick={() => onFlyToCountry(r.country.id)}
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <span>{iso2ToFlag(r.country.iso2)}</span>
+                    <CountryFlag iso2={r.country.iso2} size="xs" />
                     <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {r.country.name}
                     </strong>

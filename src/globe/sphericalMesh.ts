@@ -332,11 +332,14 @@ export function buildMergedLandGeometry(features: GlobeFeature[]): MergedLandGeo
     if (tris.length < 6) continue;
 
     const featureVertStart = totalVertices;
-    const localVertMap = new Map<string, number>();
+    const localVertMap = new Map<number, number>();
 
     const getOrAddVertex = (v: THREE.Vector3): number => {
-      // Quantize to ~1e-6 (~6 meters on Earth) to weld shared triangle vertices bit-for-bit
-      const key = `${Math.round(v.x * 1e6)},${Math.round(v.y * 1e6)},${Math.round(v.z * 1e6)}`;
+      // Quantize to ~1e-4 (~600m) and pack into a safe 53-bit integer key (zero string allocations!)
+      const qx = Math.round((v.x + 2) * 1e4);
+      const qy = Math.round((v.y + 2) * 1e4);
+      const qz = Math.round((v.z + 2) * 1e4);
+      const key = qx * 1e10 + qy * 1e5 + qz;
       const existing = localVertMap.get(key);
       if (existing !== undefined) return existing;
       const idx = totalVertices++;
@@ -448,6 +451,57 @@ export function buildFeatureOutlinePositions(
     }
   }
   return buildBorderSegmentPositions(polylines, radius);
+}
+
+/** Build an elevated great-circle arc between two [lon, lat] points for visual distance/bearing hints */
+export function buildGreatCircleArcPositions(
+  from: [number, number],
+  to: [number, number],
+  baseRadius = HIGHLIGHT_BORDER_RADIUS,
+  segments = 36,
+): Float32Array {
+  const start = lonLatToVec3(from[0], from[1], 1).normalize();
+  const end = lonLatToVec3(to[0], to[1], 1).normalize();
+  const dot = Math.max(-1, Math.min(1, start.dot(end)));
+  const omega = Math.acos(dot);
+
+  const pts = new Float32Array(segments * 6);
+  const pPrev = new THREE.Vector3();
+  const pCur = new THREE.Vector3();
+
+  // Gentle arc lift proportional to angular separation so short hops stay low and long hops arch gracefully
+  const maxLift = Math.min(0.14, 0.012 + omega * 0.055);
+  const sinOmega = Math.sin(omega);
+
+  const sampleAt = (t: number, out: THREE.Vector3) => {
+    if (sinOmega < 1e-4) {
+      out.copy(start).lerp(end, t).normalize();
+    } else {
+      const a = Math.sin((1 - t) * omega) / sinOmega;
+      const b = Math.sin(t * omega) / sinOmega;
+      out.set(
+        start.x * a + end.x * b,
+        start.y * a + end.y * b,
+        start.z * a + end.z * b,
+      ).normalize();
+    }
+    const lift = Math.sin(t * Math.PI) * maxLift;
+    out.multiplyScalar(baseRadius + lift);
+  };
+
+  sampleAt(0, pPrev);
+  for (let i = 1; i <= segments; i++) {
+    sampleAt(i / segments, pCur);
+    const base = (i - 1) * 6;
+    pts[base] = pPrev.x;
+    pts[base + 1] = pPrev.y;
+    pts[base + 2] = pPrev.z;
+    pts[base + 3] = pCur.x;
+    pts[base + 4] = pCur.y;
+    pts[base + 5] = pCur.z;
+    pPrev.copy(pCur);
+  }
+  return pts;
 }
 
 /** Build crisp cartographic latitude/longitude graticule lines on the ocean sphere */

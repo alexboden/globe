@@ -14,6 +14,7 @@ import {
   buildBorderSegmentPositions,
   buildFeatureOutlinePositions,
   buildGraticuleGeometry,
+  buildGreatCircleArcPositions,
   buildMergedLandGeometry,
   lonLatToVec3,
   vec3ToLonLat,
@@ -21,6 +22,18 @@ import {
 } from './sphericalMesh';
 
 export type GlobeTheme = 'oceanic' | 'midnight';
+
+export interface CapitalPinData {
+  key: string;
+  name: string;
+  lon: number;
+  lat: number;
+}
+
+export interface GlobeRenderStats {
+  framesRendered: number;
+  isIdle: boolean;
+}
 
 export type CountryState =
   | 'default'
@@ -129,6 +142,18 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
   },
 };
 
+const COLORBLIND_OVERRIDES = {
+  target: 0xe69f00,
+  correct: 0x0072b2,
+  correct2: 0xf0e442,
+  correct3: 0xe69f00,
+  familiar: 0x56b4e9,
+  missed: 0xcc79a7,
+  wrong: 0xcc79a7,
+  highlightTarget: 0xffe082,
+  microRingTarget: 0xf0e442,
+};
+
 export interface GlobeHoverEvent {
   feature: GlobeFeature | null;
   clientX: number;
@@ -155,6 +180,13 @@ interface FlyAnimation {
 interface WrongFlash {
   key: string;
   until: number;
+}
+
+interface ActiveDistanceArc {
+  mesh: LineSegments2;
+  mat: LineMaterial;
+  startTime: number;
+  duration: number;
 }
 
 interface LabelItem {
@@ -256,6 +288,7 @@ export class GlobeEngine {
   private callbacks: GlobeEngineCallbacks;
   private dataset: WorldGeoDataset;
   private theme: GlobeTheme = 'oceanic';
+  private colorblindMode = false;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -285,6 +318,15 @@ export class GlobeEngine {
 
   // Microstate rings
   private microstateRings = new Map<string, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; feature: GlobeFeature }>();
+
+  // Capital city pin (true geographic lat/lon of capital)
+  private capitalPin: CapitalPinData | null = null;
+  private capitalPinGroup: THREE.Group | null = null;
+  private capitalPinWorldPos = new THREE.Vector3();
+  private capitalPinNormal = new THREE.Vector3();
+
+  // Animated great-circle distance hint arc on wrong guesses
+  private activeArc: ActiveDistanceArc | null = null;
 
   // Country visual state
   private countryStates = new Map<string, CountryState>();
@@ -332,10 +374,17 @@ export class GlobeEngine {
   private lastHoverClientX = 0;
   private lastHoverClientY = 0;
 
-  // Raycaster
+  // Raycaster & reusable scratch objects (zero per-frame heap allocations)
   private raycaster = new THREE.Raycaster();
   private pickSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1.0014);
   private rayHit = new THREE.Vector3();
+  private pickNdc = new THREE.Vector2();
+  private tmpColor = new THREE.Color();
+  private tmpTestCam = new THREE.PerspectiveCamera();
+
+  // On-demand rendering dirty tracking (saves GPU & battery when idle)
+  private needsRender = true;
+  private renderFrameCount = 0;
 
   private animFrameId = 0;
   private resizeObserver: ResizeObserver;
@@ -422,6 +471,33 @@ export class GlobeEngine {
 
   public getDataset(): WorldGeoDataset {
     return this.dataset;
+  }
+
+  private getPalette(): GlobeThemePalette {
+    const base = PALETTES[this.theme];
+    if (!this.colorblindMode) return base;
+    return { ...base, ...COLORBLIND_OVERRIDES };
+  }
+
+  public requestRender(): void {
+    this.needsRender = true;
+  }
+
+  public getRenderStats(): GlobeRenderStats {
+    return {
+      framesRendered: this.renderFrameCount,
+      isIdle: !this.needsRender && !this.hasActiveMotion(),
+    };
+  }
+
+  private hasActiveMotion(): boolean {
+    if (this.flyAnim || this.isDragging || this.autoRotate) return true;
+    if (this.wrongFlashes.length > 0 || this.activeArc !== null) return true;
+    if (Math.abs(this.velLonPerSec) > 0.08 || Math.abs(this.velLatPerSec) > 0.08) return true;
+    if (Math.abs(this.targetLogAlt - this.curLogAlt) > 0.0004) return true;
+    const dLon = normalizeLonDelta(this.camLon, this.targetLon);
+    if (Math.abs(dLon) > 0.002 || Math.abs(this.targetLat - this.camLat) > 0.002) return true;
+    return false;
   }
 
   private setupLighting(): void {
@@ -651,7 +727,7 @@ export class GlobeEngine {
   public setTheme(theme: GlobeTheme): void {
     if (this.theme === theme) return;
     this.theme = theme;
-    const pal = PALETTES[theme];
+    const pal = this.getPalette();
 
     this.oceanMaterial.uniforms.uDeepColor.value.setHex(pal.oceanDeep);
     this.oceanMaterial.uniforms.uRimColor.value.setHex(pal.oceanRim);
@@ -671,21 +747,137 @@ export class GlobeEngine {
 
     this.recolorAllCountries();
     this.updateMicrostateColors();
+    this.needsRender = true;
+  }
+
+  public setColorblindMode(enabled: boolean): void {
+    if (this.colorblindMode === enabled) return;
+    this.colorblindMode = enabled;
+    const pal = this.getPalette();
+    this.targetOutlineMat.color.setHex(
+      this.selectedKey && !this.targetKey ? pal.highlightSelected : pal.highlightTarget,
+    );
+    this.recolorAllCountries();
+    this.updateMicrostateColors();
+    this.needsRender = true;
+  }
+
+  public setCapitalPin(pin: CapitalPinData | null): void {
+    const same =
+      (pin === null && this.capitalPin === null) ||
+      (pin !== null &&
+        this.capitalPin !== null &&
+        pin.key === this.capitalPin.key &&
+        pin.name === this.capitalPin.name &&
+        pin.lon === this.capitalPin.lon &&
+        pin.lat === this.capitalPin.lat);
+    if (same) return;
+
+    this.capitalPin = pin;
+    if (this.capitalPinGroup) {
+      this.globeGroup.remove(this.capitalPinGroup);
+      this.capitalPinGroup.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) {
+          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
+          else mesh.material.dispose();
+        }
+      });
+      this.capitalPinGroup = null;
+    }
+
+    if (pin) {
+      const group = new THREE.Group();
+      const pos = lonLatToVec3(pin.lon, pin.lat, MARKER_RADIUS + 0.0012);
+      const normal = pos.clone().normalize();
+      const up = new THREE.Vector3(0, 0, 1);
+
+      const coreGeo = new THREE.CircleGeometry(0.42, 20);
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const core = new THREE.Mesh(coreGeo, coreMat);
+
+      const ringGeo = new THREE.RingGeometry(0.62, 1.0, 24);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.z = 0.0002;
+
+      group.add(core);
+      group.add(ring);
+      group.position.copy(pos);
+      group.quaternion.setFromUnitVectors(up, normal);
+      group.scale.setScalar(0.011);
+
+      this.globeGroup.add(group);
+      this.capitalPinGroup = group;
+      this.capitalPinWorldPos.copy(pos);
+      this.capitalPinNormal.copy(normal);
+    }
+
+    this.needsRender = true;
+  }
+
+  public showDistanceArc(
+    from: [number, number],
+    to: [number, number],
+    durationMs = 1500,
+  ): void {
+    this.clearDistanceArc();
+    const positions = buildGreatCircleArcPositions(from, to, HIGHLIGHT_BORDER_RADIUS + 0.001, 36);
+    const geo = new LineSegmentsGeometry();
+    geo.setPositions(positions);
+    const mat = new LineMaterial({
+      color: this.colorblindMode ? 0xf0e442 : 0xfbbf24,
+      linewidth: 2.8,
+      transparent: true,
+      opacity: 0.92,
+      resolution: new THREE.Vector2(this.width, this.height),
+    });
+    const mesh = new LineSegments2(geo, mat);
+    this.globeGroup.add(mesh);
+    this.activeArc = {
+      mesh,
+      mat,
+      startTime: performance.now(),
+      duration: Math.max(400, durationMs),
+    };
+    this.needsRender = true;
+  }
+
+  private clearDistanceArc(): void {
+    if (!this.activeArc) return;
+    this.globeGroup.remove(this.activeArc.mesh);
+    this.activeArc.mesh.geometry.dispose();
+    this.activeArc.mat.dispose();
+    this.activeArc = null;
   }
 
   public setShowMicrostateDots(show: boolean): void {
     this.showMicrostateDots = show;
     this.updateMicrostateColors();
+    this.needsRender = true;
   }
 
   public setAutoRotate(enabled: boolean): void {
     this.autoRotate = enabled;
+    if (enabled) this.needsRender = true;
   }
 
   public setShowLabels(show: boolean): void {
     if (this.showLabels === show) return;
     this.showLabels = show;
-    if (!this.showLabels && !this.showWaterLabels && this.labelCtx) {
+    this.needsRender = true;
+    if (!this.showLabels && !this.showWaterLabels && !this.capitalPin && this.labelCtx) {
       this.labelCtx.clearRect(0, 0, this.width, this.height);
     }
   }
@@ -693,13 +885,16 @@ export class GlobeEngine {
   public setShowWaterLabels(show: boolean): void {
     if (this.showWaterLabels === show) return;
     this.showWaterLabels = show;
-    if (!this.showLabels && !this.showWaterLabels && this.labelCtx) {
+    this.needsRender = true;
+    if (!this.showLabels && !this.showWaterLabels && !this.capitalPin && this.labelCtx) {
       this.labelCtx.clearRect(0, 0, this.width, this.height);
     }
   }
 
   public setHideSpoilerWaterLabels(hide: boolean): void {
+    if (this.hideSpoilerWaterLabels === hide) return;
     this.hideSpoilerWaterLabels = hide;
+    this.needsRender = true;
   }
 
   private syncLabelCanvasSize(): void {
@@ -793,7 +988,7 @@ export class GlobeEngine {
     if (!ctx) return;
 
     ctx.clearRect(0, 0, this.width, this.height);
-    if (!this.showLabels && !this.showWaterLabels) return;
+    if (!this.showLabels && !this.showWaterLabels && !this.capitalPin) return;
 
     const altitude = Math.max(MIN_ALTITUDE, this.camDist - 1.0);
     const horizonCos = 1.0 / Math.max(1.01, this.camDist);
@@ -807,6 +1002,44 @@ export class GlobeEngine {
 
     // Screen-space collision boxes: [x0, y0, x1, y1]
     const placed: [number, number, number, number][] = [];
+
+    // Pass 0: Active Capital City Pin Label (always crisp & legible)
+    if (this.capitalPin) {
+      const dot = this.capitalPinNormal.dot(this.labelCamDir);
+      if (dot >= minDot) {
+        this.labelProjVec.copy(this.capitalPinWorldPos).project(this.camera);
+        if (this.labelProjVec.z <= 1) {
+          const sx = this.labelProjVec.x * halfW + halfW;
+          const sy = -this.labelProjVec.y * halfH + halfH - 14;
+          if (sx >= 24 && sx <= this.width - 24 && sy >= minLabelY && sy <= this.height - 20) {
+            const capText = `★ ${this.capitalPin.name}`;
+            ctx.save();
+            ctx.font = '600 11px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+            const tw = ctx.measureText(capText).width;
+            const padX = 7;
+            const boxH = 19;
+            const rx = sx - tw * 0.5 - padX;
+            const ry = sy - boxH * 0.5;
+            const rw = tw + padX * 2;
+            placed.push([rx - 2, ry - 2, rx + rw + 2, ry + boxH + 2]);
+
+            ctx.fillStyle = 'rgba(7, 17, 30, 0.86)';
+            ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(rx, ry, rw, boxH, 9);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#fef08a';
+            ctx.fillText(capText, sx, sy + 0.5);
+            ctx.restore();
+          }
+        }
+      }
+    }
 
     // Helper to try placing & drawing a single country/territory label
     const tryDraw = (item: LabelItem, isHighlighted: boolean): void => {
@@ -1018,6 +1251,7 @@ export class GlobeEngine {
     this.recolorAllCountries();
     this.updateTargetOutline();
     this.updateMicrostateColors();
+    this.needsRender = true;
   }
 
   public flashWrongCountry(key: string, durationMs = 750): void {
@@ -1026,6 +1260,7 @@ export class GlobeEngine {
     this.wrongFlashes.push({ key, until });
     this.applyFeatureColor(key);
     this.landGeometry.attributes.color.needsUpdate = true;
+    this.needsRender = true;
   }
 
   public flyToCountry(countryId: string, durationMs = 780, zoomMultiplier = 1): void {
@@ -1067,11 +1302,11 @@ export class GlobeEngine {
     }
 
     // 2. Must project inside the unobstructed viewport safe area (leaving room for top/bottom HUD)
-    const testCam = this.camera.clone();
-    testCam.position.copy(camPos);
-    testCam.lookAt(0, 0, 0);
-    testCam.updateMatrixWorld();
-    const ndc = pt.clone().project(testCam);
+    this.tmpTestCam.copy(this.camera);
+    this.tmpTestCam.position.copy(camPos);
+    this.tmpTestCam.lookAt(0, 0, 0);
+    this.tmpTestCam.updateMatrixWorld();
+    const ndc = pt.project(this.tmpTestCam);
 
     return (
       ndc.z >= -1 &&
@@ -1112,6 +1347,7 @@ export class GlobeEngine {
       toLat: clampedLat,
       toDist: clampedDist,
     };
+    this.needsRender = true;
   }
 
   public zoomBy(deltaFactor: number): void {
@@ -1119,6 +1355,7 @@ export class GlobeEngine {
     // Apply factor cleanly in altitude space so zooming in/out feels consistent at every depth
     const nextLogAlt = this.targetLogAlt + Math.log(deltaFactor);
     this.targetLogAlt = Math.max(MIN_LOG_ALT, Math.min(MAX_LOG_ALT, nextLogAlt));
+    this.needsRender = true;
   }
 
   public resetView(): void {
@@ -1126,7 +1363,7 @@ export class GlobeEngine {
   }
 
   private getEffectiveColorHex(gf: GlobeFeature): number {
-    const pal = PALETTES[this.theme];
+    const pal = this.getPalette();
     const now = performance.now();
 
     if (this.wrongFlashes.some((f) => f.key === gf.key && f.until > now)) {
@@ -1162,16 +1399,16 @@ export class GlobeEngine {
     if (!gf || !range) return;
 
     const hex = this.getEffectiveColorHex(gf);
-    const col = new THREE.Color(hex);
+    this.tmpColor.setHex(hex);
     const attr = this.landGeometry.attributes.color as THREE.BufferAttribute;
     const arr = attr.array as Float32Array;
 
     const end = range.start + range.count;
     for (let i = range.start; i < end; i++) {
       const idx = i * 3;
-      arr[idx] = col.r;
-      arr[idx + 1] = col.g;
-      arr[idx + 2] = col.b;
+      arr[idx] = this.tmpColor.r;
+      arr[idx + 1] = this.tmpColor.g;
+      arr[idx + 2] = this.tmpColor.b;
     }
   }
 
@@ -1219,7 +1456,7 @@ export class GlobeEngine {
     }
 
     const activeKey = this.targetKey ?? this.selectedKey;
-    const pal = PALETTES[this.theme];
+    const pal = this.getPalette();
     this.targetOutlineMat.color.setHex(
       this.targetKey ? pal.highlightTarget : pal.highlightSelected,
     );
@@ -1241,7 +1478,7 @@ export class GlobeEngine {
   }
 
   private updateMicrostateColors(): void {
-    const pal = PALETTES[this.theme];
+    const pal = this.getPalette();
     for (const [key, entry] of this.microstateRings.entries()) {
       const state = this.countryStates.get(key) ?? 'default';
       const isHovered = this.hoveredKey === key;
@@ -1305,6 +1542,11 @@ export class GlobeEngine {
       const isActive = key === this.targetKey || key === this.hoveredKey || key === this.selectedKey;
       entry.mesh.scale.setScalar(isActive ? ringScale * 1.4 : ringScale);
     }
+
+    if (this.capitalPinGroup) {
+      const pinScale = 0.0046 + Math.pow(zoomT, 1.25) * 0.011;
+      this.capitalPinGroup.scale.setScalar(pinScale);
+    }
   }
 
   private pickAtClientCoords(
@@ -1313,10 +1555,12 @@ export class GlobeEngine {
     isTouch = false,
   ): GlobeFeature | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
-    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.pickNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
 
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.raycaster.setFromCamera(this.pickNdc, this.camera);
     const hit = this.raycaster.ray.intersectSphere(this.pickSphere, this.rayHit);
     if (!hit) return null;
 
@@ -1340,6 +1584,7 @@ export class GlobeEngine {
 
       this.updateHoverOutline();
       this.updateMicrostateColors();
+      this.needsRender = true;
       this.renderer.domElement.style.cursor =
         feature && (feature.countryId || feature.territoryInfo)
           ? 'pointer'
@@ -1410,11 +1655,13 @@ export class GlobeEngine {
         const startAlt = Math.max(MIN_ALTITUDE, this.pinchStartCamDist - 1.0);
         const nextAlt = startAlt * (this.pinchStartDist / curDist);
         this.targetLogAlt = Math.max(MIN_LOG_ALT, Math.min(MAX_LOG_ALT, Math.log(nextAlt)));
+        this.needsRender = true;
       }
       return;
     }
 
     if (this.isDragging) {
+      this.needsRender = true;
       const now = performance.now();
       const eventDt = Math.max(0.004, Math.min(0.05, (now - this.lastDragMoveTime) / 1000));
       this.lastDragMoveTime = now;
@@ -1523,6 +1770,7 @@ export class GlobeEngine {
     const scale = e.ctrlKey ? 0.0085 : 0.0017;
     const logStep = Math.max(-0.24, Math.min(0.24, deltaPx * scale));
     this.targetLogAlt = Math.max(MIN_LOG_ALT, Math.min(MAX_LOG_ALT, this.targetLogAlt + logStep));
+    this.needsRender = true;
   };
 
   private applyCameraProjection(): void {
@@ -1551,6 +1799,10 @@ export class GlobeEngine {
     this.coastBorderMat.resolution.set(this.width, this.height);
     this.hoverOutlineMat.resolution.set(this.width, this.height);
     this.targetOutlineMat.resolution.set(this.width, this.height);
+    if (this.activeArc) {
+      this.activeArc.mat.resolution.set(this.width, this.height);
+    }
+    this.needsRender = true;
   }
 
   private animate = (): void => {
@@ -1560,6 +1812,23 @@ export class GlobeEngine {
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.lastFrameTime) / 1000);
     this.lastFrameTime = now;
+
+    // Skip all WebGL & 2D label canvas work when completely idle (saves GPU & battery)
+    if (!this.needsRender && !this.hasActiveMotion()) {
+      return;
+    }
+
+    // Update / expire animated wrong-guess great-circle arc
+    if (this.activeArc) {
+      const arcT = (now - this.activeArc.startTime) / this.activeArc.duration;
+      if (arcT >= 1) {
+        this.clearDistanceArc();
+        this.needsRender = true;
+      } else {
+        this.activeArc.mat.opacity = Math.max(0, 0.92 * (1 - Math.pow(arcT, 2.2)));
+        this.needsRender = true;
+      }
+    }
 
     // Expire any temporary wrong-click red flashes
     if (this.wrongFlashes.length > 0) {
@@ -1576,6 +1845,7 @@ export class GlobeEngine {
       if (dirty) {
         this.wrongFlashes = remaining;
         (this.landGeometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+        this.needsRender = true;
       }
     }
 
@@ -1637,12 +1907,16 @@ export class GlobeEngine {
     this.updateCameraPosition();
     this.renderer.render(this.scene, this.camera);
     this.renderLabels();
+    this.renderFrameCount += 1;
+    this.needsRender = false;
   };
 
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.animFrameId);
     this.resizeObserver.disconnect();
+    this.clearDistanceArc();
+    this.setCapitalPin(null);
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);
@@ -1651,6 +1925,30 @@ export class GlobeEngine {
     window.removeEventListener('pointercancel', this.onPointerUp);
     dom.removeEventListener('pointerleave', this.onPointerLeave);
     dom.removeEventListener('wheel', this.onWheel);
+
+    // Explicitly free all GPU geometries and materials to prevent WebGL leaks
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    this.scene.traverse((obj) => {
+      const renderable = obj as THREE.Mesh | THREE.Line | THREE.Points;
+      if (renderable.geometry && !disposedGeos.has(renderable.geometry)) {
+        renderable.geometry.dispose();
+        disposedGeos.add(renderable.geometry);
+      }
+      if (renderable.material) {
+        const mats = Array.isArray(renderable.material)
+          ? renderable.material
+          : [renderable.material];
+        for (const m of mats) {
+          if (!disposedMats.has(m)) {
+            m.dispose();
+            disposedMats.add(m);
+          }
+        }
+      }
+    });
+    this.hoverOutlineMat.dispose();
+    this.targetOutlineMat.dispose();
 
     this.renderer.dispose();
     if (dom.parentNode === this.container) {

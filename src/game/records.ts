@@ -1,13 +1,21 @@
-import type { BlitzDuration, CapitalsSubMode, GameMode, PoolSelection, RoundLength } from './types';
+import type {
+  BlitzDuration,
+  CapitalsSubMode,
+  FlagsSubMode,
+  GameMode,
+  PoolSelection,
+  RoundLength,
+} from './types';
 
 const STORAGE_KEY = 'meridian_personal_records_v1';
 
-export type QuizMode = Extract<GameMode, 'pinpoint' | 'identify' | 'capitals'>;
+export type QuizMode = Extract<GameMode, 'pinpoint' | 'identify' | 'capitals' | 'flags'>;
 
 export interface QuizRecord {
   key: string;
   mode: QuizMode;
   capitalsSubMode?: CapitalsSubMode;
+  flagsSubMode?: FlagsSubMode;
   selection: PoolSelection;
   selectionLabel: string;
   roundLength: RoundLength;
@@ -52,6 +60,7 @@ export interface PersonalRecordsStore {
 export interface QuizRunInput {
   mode: QuizMode;
   capitalsSubMode?: CapitalsSubMode;
+  flagsSubMode?: FlagsSubMode;
   selection: PoolSelection;
   selectionLabel: string;
   roundLength: RoundLength;
@@ -107,8 +116,14 @@ export function getQuizRecordKey(
   selection: PoolSelection,
   roundLength: RoundLength,
   capitalsSubMode?: CapitalsSubMode,
+  flagsSubMode?: FlagsSubMode,
 ): string {
-  const modePart = mode === 'capitals' ? `capitals:${capitalsSubMode ?? 'name-capital'}` : mode;
+  const modePart =
+    mode === 'capitals'
+      ? `capitals:${capitalsSubMode ?? 'name-capital'}`
+      : mode === 'flags'
+        ? `flags:${flagsSubMode ?? 'name-country'}`
+        : mode;
   return `${modePart}|${selection}|${String(roundLength)}`;
 }
 
@@ -160,7 +175,13 @@ export function recordQuizCompletion(
   prevStore: PersonalRecordsStore,
   run: QuizRunInput,
 ): QuizRecordOutcome {
-  const key = getQuizRecordKey(run.mode, run.selection, run.roundLength, run.capitalsSubMode);
+  const key = getQuizRecordKey(
+    run.mode,
+    run.selection,
+    run.roundLength,
+    run.capitalsSubMode,
+    run.flagsSubMode,
+  );
   const existing = prevStore.quiz[key] ?? null;
   const accuracy = run.totalCount > 0 ? Math.round((run.correctCount / run.totalCount) * 100) : 0;
   const isPerfect = run.totalCount > 0 && run.correctCount === run.totalCount;
@@ -209,6 +230,7 @@ export function recordQuizCompletion(
         key,
         mode: run.mode,
         capitalsSubMode: run.mode === 'capitals' ? run.capitalsSubMode : undefined,
+        flagsSubMode: run.mode === 'flags' ? run.flagsSubMode : undefined,
         selection: run.selection,
         selectionLabel: run.selectionLabel,
         roundLength: run.roundLength,
@@ -326,9 +348,14 @@ export function recordBlitzCompletion(
   };
 }
 
-export function formatModeLabel(mode: QuizMode, capitalsSubMode?: CapitalsSubMode): string {
+export function formatModeLabel(
+  mode: QuizMode,
+  capitalsSubMode?: CapitalsSubMode,
+  flagsSubMode?: FlagsSubMode,
+): string {
   if (mode === 'pinpoint') return 'Pinpoint';
   if (mode === 'identify') return 'Identify';
+  if (mode === 'flags') return flagsSubMode === 'find-globe' ? 'Flags (Globe)' : 'Flags';
   return capitalsSubMode === 'find-globe' ? 'Capitals (Globe)' : 'Capitals';
 }
 
