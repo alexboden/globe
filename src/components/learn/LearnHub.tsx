@@ -3,15 +3,19 @@ import {
   AlertTriangle,
   BookOpen,
   CalendarClock,
-  Clock,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Flag,
   Flame,
   Globe2,
   GraduationCap,
-  Infinity as InfinityIcon,
   Landmark,
+  Layers,
   Play,
-  Shuffle,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
   Target,
   Trash2,
 } from 'lucide-react';
@@ -19,12 +23,13 @@ import { COUNTRIES, type CountryMeta } from '../../data/countries';
 import {
   LEARNING_CONTINENT_ORDER,
   SUBREGION_CLUSTERS,
-  getLearnedCountriesByFilter,
+  getDeckQueueCounts,
+  getLearnedCardsByFilter,
   getSrsPoolStats,
   getSrsReviewForecast,
-  getTroubleSpotCountries,
+  getTroubleSpotCards,
   type DrillFilter,
-  type LearnBatchSize,
+  type LearnDailyNewLimit,
   type LearnRecallStyle,
   type LearnTrack,
   type SrsStore,
@@ -44,22 +49,27 @@ interface LearnHubProps {
   nowMs: number;
   recallStyle: LearnRecallStyle;
   onRecallStyleChange: (style: LearnRecallStyle) => void;
-  batchSize: LearnBatchSize;
-  onBatchSizeChange: (size: LearnBatchSize) => void;
-  snowballMix: boolean;
-  onSnowballMixChange: (enabled: boolean) => void;
+  dailyNewLimit: LearnDailyNewLimit;
+  onDailyNewLimitChange: (limit: LearnDailyNewLimit) => void;
+  burySiblings: boolean;
+  onBurySiblingsChange: (enabled: boolean) => void;
+  typingAutocomplete: boolean;
+  onTypingAutocompleteChange: (enabled: boolean) => void;
   drillFilter: DrillFilter;
   onDrillFilterChange: (filter: DrillFilter) => void;
-  onStartSmartEndless: () => void;
-  onStartNextLesson: (cluster?: SubregionCluster) => void;
-  onStartDueReview: (cluster?: SubregionCluster) => void;
-  onStartDrillKnown: (filter?: DrillFilter) => void;
-  onStartTroubleSpots: (countries: CountryMeta[]) => void;
+  onStartAnkiStudy: (cluster?: SubregionCluster) => void;
+  onAddExtraNewToday: (count: number) => void;
+  onStartCramKnown: (filter?: DrillFilter) => void;
+  onStartTroubleSpots: () => void;
   onPreviewCluster: (cluster: SubregionCluster) => void;
+  onUnsuspendAll: () => void;
   onResetSrs: () => void;
 }
 
-const TRACK_META: Record<LearnTrack, { label: string; icon: typeof Globe2; pinpointLabel: string; typeLabel: string }> = {
+const TRACK_META: Record<
+  LearnTrack,
+  { label: string; icon: typeof Globe2; pinpointLabel: string; typeLabel: string }
+> = {
   countries: {
     label: 'Countries',
     icon: Globe2,
@@ -91,45 +101,50 @@ export function LearnHub({
   nowMs,
   recallStyle,
   onRecallStyleChange,
-  batchSize,
-  onBatchSizeChange,
-  snowballMix,
-  onSnowballMixChange,
+  dailyNewLimit,
+  onDailyNewLimitChange,
+  burySiblings,
+  onBurySiblingsChange,
+  typingAutocomplete,
+  onTypingAutocompleteChange,
   drillFilter,
   onDrillFilterChange,
-  onStartSmartEndless,
-  onStartNextLesson,
-  onStartDueReview,
-  onStartDrillKnown,
+  onStartAnkiStudy,
+  onAddExtraNewToday,
+  onStartCramKnown,
   onStartTroubleSpots,
   onPreviewCluster,
+  onUnsuspendAll,
   onResetSrs,
 }: LearnHubProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [hubCollapsedMobile, setHubCollapsedMobile] = useState(false);
+  const [showCustomStudy, setShowCustomStudy] = useState(false);
+  const [showDeckOptions, setShowDeckOptions] = useState(false);
 
-  const poolStats = useMemo(() => getSrsPoolStats(pool, srsStore, nowMs), [pool, srsStore, nowMs]);
-  const forecast = useMemo(() => getSrsReviewForecast(pool, srsStore, nowMs), [pool, srsStore, nowMs]);
-  const troubleSpots = useMemo(() => getTroubleSpotCountries(pool, srsStore, 15), [pool, srsStore]);
+  const poolStats = useMemo(
+    () => getSrsPoolStats(pool, srsStore, recallStyle, nowMs),
+    [pool, srsStore, recallStyle, nowMs],
+  );
+  const queueCounts = useMemo(
+    () => getDeckQueueCounts(pool, srsStore, recallStyle, dailyNewLimit, burySiblings, nowMs),
+    [pool, srsStore, recallStyle, dailyNewLimit, burySiblings, nowMs],
+  );
+  const forecast = useMemo(
+    () => getSrsReviewForecast(pool, srsStore, recallStyle, nowMs),
+    [pool, srsStore, recallStyle, nowMs],
+  );
+  const troubleCards = useMemo(
+    () => getTroubleSpotCards(pool, srsStore, recallStyle, 20),
+    [pool, srsStore, recallStyle],
+  );
+  const cramMatchesCount = useMemo(
+    () => getLearnedCardsByFilter(pool, srsStore, recallStyle, drillFilter, nowMs).length,
+    [pool, srsStore, recallStyle, drillFilter, nowMs],
+  );
 
   const learnedTotalCount =
     poolStats.learningCount + poolStats.familiarCount + poolStats.masteredCount;
-
-  const drillMatchesCount = useMemo(
-    () => getLearnedCountriesByFilter(pool, srsStore, drillFilter, nowMs).length,
-    [pool, srsStore, drillFilter, nowMs],
-  );
-
-  const effectiveNewBatchCount = useMemo(() => {
-    if (poolStats.newCount === 0) {
-      return batchSize === 'all' ? poolStats.total : Math.min(batchSize, poolStats.total);
-    }
-    if (batchSize === 'all') return Math.min(20, poolStats.newCount);
-    return Math.min(batchSize, poolStats.newCount);
-  }, [batchSize, poolStats.newCount, poolStats.total]);
-
-  const effectiveDrillCount =
-    batchSize === 'all' ? drillMatchesCount : Math.min(batchSize, drillMatchesCount);
 
   const visibleClusters = useMemo(() => {
     if (isCustomListSelection(selection)) return [];
@@ -140,20 +155,14 @@ export function LearnHub({
   const masteredPct = poolStats.total > 0 ? (poolStats.masteredCount / poolStats.total) * 100 : 0;
   const familiarPct = poolStats.total > 0 ? (poolStats.familiarCount / poolStats.total) * 100 : 0;
   const learningPct = poolStats.total > 0 ? (poolStats.learningCount / poolStats.total) * 100 : 0;
-  const useSnowballLabel = snowballMix && learnedTotalCount > 0 && poolStats.newCount > 0;
-  const nextBatchLabel =
-    poolStats.newCount > 0
-      ? useSnowballLabel
-        ? `Learn +${effectiveNewBatchCount} (Mix)`
-        : `Learn Next ${effectiveNewBatchCount}`
-      : `Practice ${effectiveNewBatchCount}`;
 
   const trackMeta = TRACK_META[learnTrack];
+  const isAllCaughtUp = queueCounts.totalActionable === 0;
 
   return (
     <aside
       className={`learn-hub-panel glass-panel hud-interactive ${hubCollapsedMobile ? 'collapsed-mobile' : ''}`}
-      aria-label="Learn Mode Roadmap"
+      aria-label="Anki FSRS Learn Deck"
     >
       <div className="learn-hub-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
@@ -165,7 +174,7 @@ export function LearnHub({
               {selectionLabel} · {trackMeta.label}
             </h2>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              Spaced repetition · saved locally
+              FSRS-5 spaced repetition · 90% retention
             </div>
           </div>
         </div>
@@ -202,6 +211,73 @@ export function LearnHub({
         })}
       </div>
 
+      {/* Canonical Anki 3-Counter Queue Banner: New · Learning · Review */}
+      <div className="anki-deck-card">
+        <div className="anki-counters-row" aria-label="Today's study queue">
+          <div
+            className="anki-counter-col"
+            title={`New cards left in today's budget (${queueCounts.newIntroducedToday}/${queueCounts.effectiveNewLimit >= 9999 ? '∞' : queueCounts.effectiveNewLimit} introduced today · ${queueCounts.newUnseenTotal} unseen total)`}
+          >
+            <span className="anki-counter-num new">{queueCounts.newCount}</span>
+            <span className="anki-counter-label">New</span>
+          </div>
+          <div
+            className="anki-counter-col"
+            title="Cards in intra-day learning or relearning steps (1m -> 10m)"
+          >
+            <span className="anki-counter-num learning">{queueCounts.learningCount}</span>
+            <span className="anki-counter-label">Learning</span>
+          </div>
+          <div
+            className="anki-counter-col"
+            title="Graduated review cards due today (resets 4:00 AM)"
+          >
+            <span className="anki-counter-num review">{queueCounts.reviewCount}</span>
+            <span className="anki-counter-label">To Review</span>
+          </div>
+        </div>
+
+        {/* Unified Primary CTA */}
+        {!isAllCaughtUp ? (
+          <button
+            type="button"
+            className="btn btn-primary anki-study-cta"
+            onClick={() => onStartAnkiStudy()}
+            disabled={pool.length === 0}
+          >
+            <Play size={15} />
+            <span>Study Now ({queueCounts.totalActionable})</span>
+          </button>
+        ) : (
+          <div className="anki-caught-up-box">
+            <div className="anki-caught-up-headline">
+              <CheckCircle2 size={15} color="var(--accent-emerald)" />
+              <span>All caught up for today!</span>
+            </div>
+            <div className="anki-caught-up-sub">
+              {forecast.dueNext24h > 0
+                ? `${forecast.dueNext24h} review${forecast.dueNext24h === 1 ? '' : 's'} due tomorrow`
+                : queueCounts.buriedCount > 0
+                  ? `${queueCounts.buriedCount} sibling card${queueCounts.buriedCount === 1 ? '' : 's'} buried until tomorrow`
+                  : 'Come back tomorrow to strengthen long-term recall.'}
+            </div>
+            {queueCounts.newUnseenTotal > 0 && (
+              <button
+                type="button"
+                className="btn btn-amber-soft"
+                style={{ width: '100%', marginTop: 4 }}
+                onClick={() => onAddExtraNewToday(5)}
+              >
+                <Plus size={14} />
+                <span>
+                  Unlock +5 New Cards Today ({Math.min(5, queueCounts.newUnseenTotal)} avail)
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Daily Streak & Review Forecast Strip */}
       <div className="learn-streak-forecast">
         <span className="streak-chip" title={`Best study streak: ${studyStreak.bestStreak} days`}>
@@ -211,32 +287,29 @@ export function LearnHub({
         <span className="forecast-chip">
           <strong>{studyStreak.todayCount}</strong> today
         </span>
-        <span
-          className="forecast-chip"
-          title="Upcoming cards scheduled for review in this deck"
-        >
+        <span className="forecast-chip" title="Upcoming cards scheduled for review in this deck">
           <CalendarClock size={12} />
           24h: <strong>{forecast.dueNext24h}</strong> · 7d: <strong>{forecast.dueNext7d}</strong>
         </span>
       </div>
 
-      {/* Segmented Mastery Bar */}
+      {/* Segmented Card Maturity Bar (Mature >= 21d / Young < 21d / Learning / New) */}
       <div className="learn-mastery-block">
-        <div className="learn-mastery-bar" aria-label="Mastery breakdown">
+        <div className="learn-mastery-bar" aria-label="Card maturity breakdown">
           <span className="mbar-seg mastered" style={{ width: `${masteredPct}%` }} />
           <span className="mbar-seg familiar" style={{ width: `${familiarPct}%` }} />
           <span className="mbar-seg learning" style={{ width: `${learningPct}%` }} />
         </div>
         <div className="learn-mastery-legend">
-          <span className="mleg-item">
+          <span className="mleg-item" title="Mature cards (stability >= 21 days)">
             <span className="legend-dot" style={{ background: 'var(--accent-emerald)' }} />
-            <strong>{poolStats.masteredCount}</strong> Mastered
+            <strong>{poolStats.masteredCount}</strong> Mature
           </span>
-          <span className="mleg-item">
+          <span className="mleg-item" title="Young graduated review cards (< 21 days)">
             <span className="legend-dot" style={{ background: 'var(--accent-familiar)' }} />
-            <strong>{poolStats.familiarCount}</strong> Familiar
+            <strong>{poolStats.familiarCount}</strong> Young
           </span>
-          <span className="mleg-item">
+          <span className="mleg-item" title="Cards in active learning / relearning steps">
             <span className="legend-dot" style={{ background: 'var(--accent-try2)' }} />
             <strong>{poolStats.learningCount}</strong> Learning
           </span>
@@ -247,169 +320,189 @@ export function LearnHub({
         </div>
       </div>
 
-      {/* Primary Smart Actions */}
-      <div className="learn-hub-actions">
-        <button
-          type="button"
-          className="btn btn-primary"
-          style={{ flex: '1 1 100%' }}
-          onClick={onStartSmartEndless}
-          disabled={pool.length === 0}
-          title="Intelligent endless stream: reviews known/due cards and unlocks new neighbors as you master old ones"
-        >
-          <InfinityIcon size={15} />
-          <span>Smart Endless Review</span>
-        </button>
-
-        {poolStats.dueCount > 0 && (
+      {/* Compact Collapsible Triggers: Deck Options & Custom Study (Cram) */}
+      {!hubCollapsedMobile && (
+        <div className="anki-drawer-toggles">
           <button
             type="button"
-            className="btn btn-amber-soft"
-            style={{ flex: 1 }}
-            onClick={() => onStartDueReview()}
+            className={`anki-drawer-pill ${showDeckOptions ? 'active' : ''}`}
+            onClick={() => {
+              setShowDeckOptions((v) => !v);
+              setShowCustomStudy(false);
+            }}
           >
-            <Clock size={14} />
-            <span>Due ({poolStats.dueCount})</span>
+            <SlidersHorizontal size={12} />
+            <span>Deck Options</span>
+            {showDeckOptions ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           </button>
-        )}
-        <button
-          type="button"
-          className="btn"
-          style={{ flex: 1 }}
-          onClick={() => onStartNextLesson()}
-          disabled={pool.length === 0}
-          title={
-            useSnowballLabel
-              ? 'Tour new countries, then recall them mixed with ones you already know'
-              : 'Guided tour + recall of new countries'
-          }
-        >
-          <Play size={14} />
-          <span>{nextBatchLabel}</span>
-        </button>
 
-        {troubleSpots.length > 0 && (
           <button
             type="button"
-            className="btn btn-danger-soft"
-            style={{ flex: 1 }}
-            onClick={() => onStartTroubleSpots(troubleSpots)}
-            title="Focused drill on your highest-lapse and lowest-ease trouble spots"
+            className={`anki-drawer-pill ${showCustomStudy ? 'active' : ''}`}
+            onClick={() => {
+              setShowCustomStudy((v) => !v);
+              setShowDeckOptions(false);
+            }}
           >
-            <AlertTriangle size={13} />
-            <span>Trouble ({troubleSpots.length})</span>
-          </button>
-        )}
-
-        {learnedTotalCount > 0 && (
-          <button
-            type="button"
-            className="btn btn-teal-soft"
-            style={{ flex: 1 }}
-            onClick={() => onStartDrillKnown()}
-            disabled={effectiveDrillCount === 0}
-            title="Drill already-learned countries right now (ignores SRS timers)"
-          >
-            <Target size={14} />
-            <span>
-              Drill{' '}
-              {drillFilter === 'all-learned'
-                ? 'Known'
-                : drillFilter.charAt(0).toUpperCase() + drillFilter.slice(1)}{' '}
-              ({effectiveDrillCount})
-            </span>
-          </button>
-        )}
-      </div>
-
-      {/* Recall Style, Batch Size & Snowball / Drill Filters */}
-      <div className="learn-controls-stack">
-        <div className="learn-style-row">
-          <span className="learn-control-label">Recall</span>
-          <div className="segmented-control" role="group" aria-label="Recall quiz style">
-            {(
-              [
-                ['mixed', 'Mix (Both)'],
-                ['pinpoint', trackMeta.pinpointLabel],
-                ['identify', trackMeta.typeLabel],
-              ] as [LearnRecallStyle, string][]
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={`seg-btn ${recallStyle === id ? 'active' : ''}`}
-                onClick={() => onRecallStyleChange(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="learn-style-row">
-          <span className="learn-control-label">Batch</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <div className="segmented-control" role="group" aria-label="Session batch size">
-              {([5, 10, 'all'] as LearnBatchSize[]).map((sz) => (
-                <button
-                  key={String(sz)}
-                  type="button"
-                  className={`seg-btn ${batchSize === sz ? 'active' : ''}`}
-                  onClick={() => onBatchSizeChange(sz)}
-                >
-                  {sz === 'all' ? 'All' : sz}
-                </button>
-              ))}
-            </div>
-
-            {learnedTotalCount > 0 && poolStats.newCount > 0 && (
-              <button
-                type="button"
-                className={`snowball-toggle-btn ${snowballMix ? 'active' : ''}`}
-                onClick={() => onSnowballMixChange(!snowballMix)}
-                title="Snowball mode: mix previously learned countries into recall after each tour"
-              >
-                <Shuffle size={11} />
-                <span>Mix</span>
-              </button>
+            <Layers size={12} />
+            <span>Custom Study</span>
+            {troubleCards.length > 0 && (
+              <span className="anki-mini-dot" title={`${troubleCards.length} trouble spots`} />
             )}
-          </div>
+            {showCustomStudy ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
         </div>
+      )}
 
-        {learnedTotalCount > 0 && (
+      {/* Deck Options Drawer */}
+      {!hubCollapsedMobile && showDeckOptions && (
+        <div className="learn-controls-stack">
           <div className="learn-style-row">
-            <span className="learn-control-label">Drill</span>
-            <div className="segmented-control" role="group" aria-label="Drill mastery tier filter">
+            <span className="learn-control-label">Cards</span>
+            <div className="segmented-control" role="group" aria-label="Enabled card directions">
               {(
                 [
-                  ['all-learned', 'All'],
-                  ['learning', 'Learning'],
-                  ['familiar', 'Familiar'],
-                  ['mastered', 'Mastered'],
-                ] as [DrillFilter, string][]
+                  ['mixed', 'Both'],
+                  ['pinpoint', trackMeta.pinpointLabel],
+                  ['identify', trackMeta.typeLabel],
+                ] as [LearnRecallStyle, string][]
               ).map(([id, label]) => (
                 <button
                   key={id}
                   type="button"
-                  className={`seg-btn ${drillFilter === id ? 'active' : ''}`}
-                  onClick={() => onDrillFilterChange(id)}
+                  className={`seg-btn ${recallStyle === id ? 'active' : ''}`}
+                  onClick={() => onRecallStyleChange(id)}
                 >
                   {label}
                 </button>
               ))}
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Sequential Subregion Roadmap */}
+          <div className="learn-style-row">
+            <span className="learn-control-label">New/day</span>
+            <div className="segmented-control" role="group" aria-label="Daily new card budget">
+              {([5, 10, 20, 999] as LearnDailyNewLimit[]).map((lim) => (
+                <button
+                  key={lim}
+                  type="button"
+                  className={`seg-btn ${dailyNewLimit === lim ? 'active' : ''}`}
+                  onClick={() => onDailyNewLimitChange(lim)}
+                >
+                  {lim >= 999 ? '∞' : lim}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="learn-style-row">
+            <span className="learn-control-label">Rules</span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className={`snowball-toggle-btn ${burySiblings ? 'active' : ''}`}
+                onClick={() => onBurySiblingsChange(!burySiblings)}
+                title="Bury the opposite direction card (Pinpoint <-> Name) until tomorrow so they don't spoil each other"
+              >
+                <span>Bury Siblings</span>
+              </button>
+              <button
+                type="button"
+                className={`snowball-toggle-btn ${typingAutocomplete ? 'active' : ''}`}
+                onClick={() => onTypingAutocompleteChange(!typingAutocomplete)}
+                title="Show autocomplete suggestions while typing (off by default for stronger active recall)"
+              >
+                <span>Autocomplete</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Study / Cram Drawer (Non-destructive by default) */}
+      {!hubCollapsedMobile && showCustomStudy && (
+        <div className="learn-controls-stack">
+          <div className="anki-cram-note">
+            Custom study drills do <strong>not</strong> alter FSRS intervals.
+          </div>
+
+          <div className="learn-hub-actions">
+            {troubleCards.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-danger-soft"
+                style={{ flex: 1 }}
+                onClick={onStartTroubleSpots}
+                title="Practice your highest-lapse and highest-difficulty cards without altering schedules"
+              >
+                <AlertTriangle size={13} />
+                <span>
+                  Trouble{poolStats.leechCount > 0 ? ` (${poolStats.leechCount} leech)` : ''} ·{' '}
+                  {troubleCards.length}
+                </span>
+              </button>
+            )}
+            {learnedTotalCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-teal-soft"
+                style={{ flex: 1 }}
+                disabled={cramMatchesCount === 0}
+                onClick={() => onStartCramKnown()}
+              >
+                <Target size={13} />
+                <span>Cram ({cramMatchesCount})</span>
+              </button>
+            )}
+          </div>
+
+          {learnedTotalCount > 0 && (
+            <div className="learn-style-row">
+              <span className="learn-control-label">Filter</span>
+              <div className="segmented-control" role="group" aria-label="Cram card filter">
+                {(
+                  [
+                    ['all-learned', 'All'],
+                    ['learning', 'Learning'],
+                    ['familiar', 'Young'],
+                    ['mastered', 'Mature'],
+                  ] as [DrillFilter, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`seg-btn ${drillFilter === id ? 'active' : ''}`}
+                    onClick={() => onDrillFilterChange(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {queueCounts.newUnseenTotal > queueCounts.newCount && (
+            <button
+              type="button"
+              className="btn"
+              style={{ width: '100%', fontSize: 12, padding: '6px 10px' }}
+              onClick={() => onAddExtraNewToday(5)}
+            >
+              <Plus size={13} />
+              <span>Increase Today&apos;s New Limit by +5</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Sequential Subregion Decks */}
       {!hubCollapsedMobile && visibleClusters.length > 0 && (
         <div className="learn-cluster-list">
           <div className="lists-section-label">
             <BookOpen size={12} />{' '}
             {selection === 'World'
-              ? 'Learning Path · North America → Oceania'
-              : `Subregion Roadmap (${visibleClusters.length})`}
+              ? 'Subregion Decks · North America → Oceania'
+              : `Subregion Decks (${visibleClusters.length})`}
           </div>
           <div className="learn-cluster-scroll">
             {visibleClusters.map((cluster, idx) => {
@@ -422,14 +515,23 @@ export function LearnHub({
                 ? COUNTRIES.filter((c) => c.continent === cluster.continent)
                 : [];
               const contStats = showContinentHeader
-                ? getSrsPoolStats(contCountries, srsStore, nowMs)
+                ? getSrsPoolStats(contCountries, srsStore, recallStyle, nowMs)
                 : null;
 
-              const st = getSrsPoolStats(cluster.countries, srsStore, nowMs);
+              const st = getSrsPoolStats(cluster.countries, srsStore, recallStyle, nowMs);
+              const q = getDeckQueueCounts(
+                cluster.countries,
+                srsStore,
+                recallStyle,
+                dailyNewLimit,
+                burySiblings,
+                nowMs,
+              );
               const mPct = st.total > 0 ? (st.masteredCount / st.total) * 100 : 0;
               const fPct = st.total > 0 ? (st.familiarCount / st.total) * 100 : 0;
               const lPct = st.total > 0 ? (st.learningCount / st.total) * 100 : 0;
               const solid = st.masteredCount + st.familiarCount;
+
               return (
                 <div key={cluster.id} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                   {showContinentHeader && contStats && (
@@ -457,9 +559,13 @@ export function LearnHub({
                     <div className="learn-cluster-info">
                       <div className="learn-cluster-name-row">
                         <strong>{cluster.name}</strong>
-                        {st.dueCount > 0 && (
-                          <span className="cluster-due-pill">{st.dueCount} due</span>
-                        )}
+                        <span className="cluster-anki-counts" title="New / Learning / Review">
+                          {q.newCount > 0 && <span className="cac new">{q.newCount}</span>}
+                          {q.learningCount > 0 && (
+                            <span className="cac learning">{q.learningCount}</span>
+                          )}
+                          {q.reviewCount > 0 && <span className="cac review">{q.reviewCount}</span>}
+                        </span>
                       </div>
                       <div className="learn-cluster-bar-row">
                         <div className="learn-mastery-bar mini">
@@ -474,25 +580,15 @@ export function LearnHub({
                     </div>
 
                     <div className="learn-cluster-cta" onClick={(e) => e.stopPropagation()}>
-                      {st.dueCount > 0 ? (
-                        <button
-                          type="button"
-                          className="btn btn-amber-soft"
-                          style={{ padding: '5px 9px', fontSize: 11.5 }}
-                          onClick={() => onStartDueReview(cluster)}
-                        >
-                          Review
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: '5px 9px', fontSize: 11.5 }}
-                          onClick={() => onStartNextLesson(cluster)}
-                        >
-                          {st.newCount > 0 ? 'Learn' : 'Drill'}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className={`btn ${q.reviewCount + q.learningCount > 0 ? 'btn-amber-soft' : ''}`}
+                        style={{ padding: '5px 9px', fontSize: 11.5 }}
+                        disabled={q.totalActionable === 0}
+                        onClick={() => onStartAnkiStudy(cluster)}
+                      >
+                        {q.totalActionable > 0 ? 'Study' : 'Done'}
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -502,44 +598,59 @@ export function LearnHub({
         </div>
       )}
 
-      {!hubCollapsedMobile && srsStore.totalReviews > 0 && (
+      {!hubCollapsedMobile && (srsStore.totalReviews > 0 || poolStats.suspendedCount > 0) && (
         <div className="learn-hub-footer">
           <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-            {srsStore.totalReviews.toLocaleString()} {trackMeta.label.toLowerCase()} reviews
+            {srsStore.totalReviews.toLocaleString()} reviews
+            {poolStats.suspendedCount > 0 ? ` · ${poolStats.suspendedCount} suspended` : ''}
           </span>
-          {!confirmReset ? (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              style={{ padding: '4px 8px', fontSize: 11.5, color: 'var(--text-muted)' }}
-              onClick={() => setConfirmReset(true)}
-            >
-              <Trash2 size={12} />
-              <span>Reset Deck</span>
-            </button>
-          ) : (
-            <div style={{ display: 'flex', gap: 5 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            {poolStats.suspendedCount > 0 && !confirmReset && (
               <button
                 type="button"
-                className="btn"
-                style={{ padding: '4px 8px', fontSize: 11.5 }}
-                onClick={() => setConfirmReset(false)}
+                className="btn btn-ghost"
+                style={{ padding: '4px 7px', fontSize: 11, color: 'var(--text-secondary)' }}
+                onClick={onUnsuspendAll}
+                title="Unsuspend all cards in this deck"
               >
-                Cancel
+                <RotateCcw size={11} />
+                <span>Unsuspend</span>
               </button>
+            )}
+            {!confirmReset ? (
               <button
                 type="button"
-                className="btn btn-danger-soft"
-                style={{ padding: '4px 8px', fontSize: 11.5 }}
-                onClick={() => {
-                  onResetSrs();
-                  setConfirmReset(false);
-                }}
+                className="btn btn-ghost"
+                style={{ padding: '4px 8px', fontSize: 11.5, color: 'var(--text-muted)' }}
+                onClick={() => setConfirmReset(true)}
               >
-                Confirm Reset
+                <Trash2 size={12} />
+                <span>Reset</span>
               </button>
-            </div>
-          )}
+            ) : (
+              <div style={{ display: 'flex', gap: 5 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                  onClick={() => setConfirmReset(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger-soft"
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                  onClick={() => {
+                    onResetSrs();
+                    setConfirmReset(false);
+                  }}
+                >
+                  Confirm
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </aside>

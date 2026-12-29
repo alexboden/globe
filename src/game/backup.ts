@@ -24,6 +24,7 @@ import {
 import {
   loadSrsStore,
   loadStudyActivity,
+  migrateSrsStore,
   saveSrsStore,
   saveStudyActivity,
   type LearnTrack,
@@ -71,13 +72,13 @@ export interface BackupImportResult {
   payload?: GlobeBackupPayload;
 }
 
-function isValidSrsStore(val: unknown): val is SrsStore {
+function hasSrsCardsObject(val: unknown): boolean {
   return Boolean(
     val &&
       typeof val === 'object' &&
       'cards' in val &&
-      typeof (val as SrsStore).cards === 'object' &&
-      (val as SrsStore).cards !== null,
+      typeof (val as { cards?: unknown }).cards === 'object' &&
+      (val as { cards?: unknown }).cards !== null,
   );
 }
 
@@ -88,14 +89,14 @@ export function parseAndValidateBackupJson(rawText: string): BackupImportResult 
       return { ok: false, error: 'Not a valid Globe backup file.' };
     }
 
-    const srsCountries = isValidSrsStore(parsed.srs?.countries)
-      ? parsed.srs!.countries
+    const srsCountries = hasSrsCardsObject(parsed.srs?.countries)
+      ? migrateSrsStore(parsed.srs!.countries)
       : loadSrsStore('countries');
-    const srsCapitals = isValidSrsStore(parsed.srs?.capitals)
-      ? parsed.srs!.capitals
+    const srsCapitals = hasSrsCardsObject(parsed.srs?.capitals)
+      ? migrateSrsStore(parsed.srs!.capitals)
       : loadSrsStore('capitals');
-    const srsFlags = isValidSrsStore(parsed.srs?.flags)
-      ? parsed.srs!.flags
+    const srsFlags = hasSrsCardsObject(parsed.srs?.flags)
+      ? migrateSrsStore(parsed.srs!.flags)
       : loadSrsStore('flags');
 
     const rawLists = Array.isArray(parsed.customLists) ? parsed.customLists : [];

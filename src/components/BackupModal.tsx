@@ -154,10 +154,10 @@ export function BackupModal({
               >
                 <div className="settings-toggle-copy">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
-                    <GraduationCap size={14} /> Sync Quiz Results to Learn SRS
+                    <GraduationCap size={14} /> Sync Quiz Results to Learn FSRS
                   </span>
                   <span className="settings-toggle-desc">
-                    Pinpoint, Identify, Capitals, and Flags answers automatically update your SRS schedules
+                    Due or new cards answered in Pinpoint, Identify, Capitals, and Flags update their matching direction card (non-due cards won&apos;t inflate)
                   </span>
                 </div>
                 <span className={`toggle-pill ${syncQuizToSrs ? 'on' : ''}`}>

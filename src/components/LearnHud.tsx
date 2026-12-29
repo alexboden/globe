@@ -1,25 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Ban,
   BookOpen,
   Check,
   CheckCircle2,
   Clock,
   Crosshair,
   Eye,
+  EyeOff,
   Flag,
-  Infinity as InfinityIcon,
   Landmark,
+  Layers,
   Lightbulb,
   LocateFixed,
   MapPin,
   Play,
+  Plus,
   RotateCcw,
-  Shuffle,
   SkipForward,
   Sparkles,
-  Target,
+  Undo2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -28,17 +31,23 @@ import { formatPopulation } from '../data/countryInfo';
 import { COUNTRY_STATS_BY_ISO2 } from '../data/countryStats';
 import {
   formatTimeUntilReview,
-  getLearnedCountriesByFilter,
-  getMasteryTier,
+  getCardMasteryTier,
+  getDeckQueueCounts,
   getNearbyCountries,
   getSrsPoolStats,
+  isCardLeech,
+  type CardDirection,
+  type DeckQueueCounts,
   type DrillFilter,
-  type EndlessPickReason,
-  type LearnBatchSize,
+  type FsrsRating,
+  type FsrsRatingPreview,
+  type LearnDailyNewLimit,
   type LearnRecallStyle,
   type LearnTrack,
   type MasteryTier,
+  type SrsCard,
   type SrsStore,
+  type StudyQueueItem,
   type StudyStreakSummary,
   type SubregionCluster,
 } from '../game/srs';
@@ -49,12 +58,16 @@ import { CountryFlag } from './CountryFlag';
 import { LearnHub } from './learn/LearnHub';
 import { LearnWikiAside } from './learn/LearnWikiAside';
 
-export type LearnPhase = 'hub' | 'tour' | 'practice' | 'complete';
+export type LearnPhase = 'hub' | 'preview' | 'study' | 'complete';
+export type LearnSessionKind = 'anki' | 'cram' | 'trouble';
 
 export interface LearnSessionSummaryItem {
+  cardId: string;
   country: CountryMeta;
-  firstPassClean: boolean;
-  requeuedCount: number;
+  direction: CardDirection;
+  firstRating: FsrsRating;
+  lastRating: FsrsRating;
+  reviewCount: number;
   skippedAsKnown?: boolean;
 }
 
@@ -71,56 +84,57 @@ interface LearnHudProps {
   dataset: WorldGeoDataset;
   recallStyle: LearnRecallStyle;
   onRecallStyleChange: (style: LearnRecallStyle) => void;
-  batchSize: LearnBatchSize;
-  onBatchSizeChange: (size: LearnBatchSize) => void;
-  snowballMix: boolean;
-  onSnowballMixChange: (enabled: boolean) => void;
+  dailyNewLimit: LearnDailyNewLimit;
+  onDailyNewLimitChange: (limit: LearnDailyNewLimit) => void;
+  burySiblings: boolean;
+  onBurySiblingsChange: (enabled: boolean) => void;
+  typingAutocomplete: boolean;
+  onTypingAutocompleteChange: (enabled: boolean) => void;
   drillFilter: DrillFilter;
   onDrillFilterChange: (filter: DrillFilter) => void;
   // Session metadata
   sessionTitle: string;
-  sessionKind: 'lesson' | 'snowball' | 'review' | 'drill' | 'endless';
-  // Tour state
-  tourCountries: CountryMeta[];
-  tourIndex: number;
-  snowballMixCount: number;
-  onTourPrev: () => void;
-  onTourNext: () => void;
-  onTourMarkKnown: (country: CountryMeta) => void;
-  onTourStartPractice: (includeKnownMix: boolean) => void;
-  // Endless stream state
-  endlessIntroCountry: CountryMeta | null;
-  endlessReason: EndlessPickReason | null;
-  endlessNewCount: number;
-  onStartSmartEndless: () => void;
-  onEndlessIntroContinue: () => void;
-  onEndlessIntroMarkKnown: (country: CountryMeta) => void;
-  onFinishEndless: () => void;
-  // Practice state
-  activeStepMode: 'pinpoint' | 'identify';
-  currentTarget: CountryMeta | null;
-  clearedCount: number;
-  totalBatchCount: number;
-  isRequeuedItem: boolean;
+  sessionKind: LearnSessionKind;
+  liveQueueCounts: DeckQueueCounts;
+  cramRemainingCount: number;
+  cramTotalCount: number;
+  canUndoLastRating: boolean;
+  onUndoLastRating: () => void;
+  // Geo Preview state (for brand-new countries before first recall)
+  previewCountries: CountryMeta[];
+  previewIndex: number;
+  onPreviewPrev: () => void;
+  onPreviewNext: () => void;
+  onPreviewMarkKnown: (country: CountryMeta) => void;
+  onPreviewFinish: () => void;
+  // Active Study Card state
+  activeItem: StudyQueueItem | null;
   attemptsUsed: number;
   maxAttempts: number;
   hintLevel: number;
-  awaitingNext: boolean;
+  awaitingRating: boolean;
   wasCorrect: boolean | null;
+  suggestedRating: FsrsRating;
+  ratingPreviews: FsrsRatingPreview[];
+  lastResponseMs: number | null;
   feedback: FeedbackMessage | null;
   onSubmitText: (value: string) => boolean;
   onRequestHint: () => void;
-  onRevealOrSkip: () => void;
-  onNextPracticeItem: () => void;
+  onShowAnswer: () => void;
+  onCommitRating: (rating: FsrsRating) => void;
+  onCramContinue: (requeue: boolean) => void;
+  onBuryCurrentCard: () => void;
+  onSuspendCurrentCard: () => void;
   onRecenterTarget: () => void;
   // Summary state
   sessionSummary: LearnSessionSummaryItem[];
   // Hub & navigation actions
-  onStartNextLesson: (cluster?: SubregionCluster) => void;
-  onStartDueReview: (cluster?: SubregionCluster) => void;
-  onStartDrillKnown: (filter?: DrillFilter) => void;
-  onStartTroubleSpots: (countries: CountryMeta[]) => void;
+  onStartAnkiStudy: (cluster?: SubregionCluster) => void;
+  onAddExtraNewToday: (count: number) => void;
+  onStartCramKnown: (filter?: DrillFilter) => void;
+  onStartTroubleSpots: () => void;
   onPreviewCluster: (cluster: SubregionCluster) => void;
+  onUnsuspendAll: () => void;
   onExitSession: () => void;
   onFlyToCountry: (countryId: string) => void;
   onResetSrs: () => void;
@@ -129,9 +143,22 @@ interface LearnHudProps {
 const TIER_LABELS: Record<MasteryTier, string> = {
   new: 'New',
   learning: 'Learning',
-  familiar: 'Familiar',
-  mastered: 'Mastered',
+  familiar: 'Young',
+  mastered: 'Mature',
 };
+
+const RATING_CLASSES: Record<FsrsRating, string> = {
+  1: 'rate-again',
+  2: 'rate-hard',
+  3: 'rate-good',
+  4: 'rate-easy',
+};
+
+function directionShortLabel(track: LearnTrack, direction: CardDirection): string {
+  if (track === 'capitals') return direction === 'pinpoint' ? 'Globe' : 'Capital';
+  if (track === 'flags') return direction === 'pinpoint' ? 'Globe' : 'Name';
+  return direction === 'pinpoint' ? 'Pinpoint' : 'Name';
+}
 
 export function LearnHud({
   phase,
@@ -146,50 +173,52 @@ export function LearnHud({
   dataset,
   recallStyle,
   onRecallStyleChange,
-  batchSize,
-  onBatchSizeChange,
-  snowballMix,
-  onSnowballMixChange,
+  dailyNewLimit,
+  onDailyNewLimitChange,
+  burySiblings,
+  onBurySiblingsChange,
+  typingAutocomplete,
+  onTypingAutocompleteChange,
   drillFilter,
   onDrillFilterChange,
   sessionTitle,
   sessionKind,
-  tourCountries,
-  tourIndex,
-  snowballMixCount,
-  onTourPrev,
-  onTourNext,
-  onTourMarkKnown,
-  onTourStartPractice,
-  endlessIntroCountry,
-  endlessReason,
-  endlessNewCount,
-  onStartSmartEndless,
-  onEndlessIntroContinue,
-  onEndlessIntroMarkKnown,
-  onFinishEndless,
-  activeStepMode,
-  currentTarget,
-  clearedCount,
-  totalBatchCount,
-  isRequeuedItem,
+  liveQueueCounts,
+  cramRemainingCount,
+  cramTotalCount,
+  canUndoLastRating,
+  onUndoLastRating,
+  previewCountries,
+  previewIndex,
+  onPreviewPrev,
+  onPreviewNext,
+  onPreviewMarkKnown,
+  onPreviewFinish,
+  activeItem,
   attemptsUsed,
   maxAttempts,
   hintLevel,
-  awaitingNext,
+  awaitingRating,
   wasCorrect,
+  suggestedRating,
+  ratingPreviews,
+  lastResponseMs,
   feedback,
   onSubmitText,
   onRequestHint,
-  onRevealOrSkip,
-  onNextPracticeItem,
+  onShowAnswer,
+  onCommitRating,
+  onCramContinue,
+  onBuryCurrentCard,
+  onSuspendCurrentCard,
   onRecenterTarget,
   sessionSummary,
-  onStartNextLesson,
-  onStartDueReview,
-  onStartDrillKnown,
+  onStartAnkiStudy,
+  onAddExtraNewToday,
+  onStartCramKnown,
   onStartTroubleSpots,
   onPreviewCluster,
+  onUnsuspendAll,
   onExitSession,
   onFlyToCountry,
   onResetSrs,
@@ -200,51 +229,36 @@ export function LearnHud({
   const [selectedSugIdx, setSelectedSugIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const poolStats = useMemo(() => getSrsPoolStats(pool, srsStore, nowMs), [pool, srsStore, nowMs]);
-  const learnedTotalCount =
-    poolStats.learningCount + poolStats.familiarCount + poolStats.masteredCount;
-
-  const drillMatchesCount = useMemo(
-    () => getLearnedCountriesByFilter(pool, srsStore, drillFilter, nowMs).length,
-    [pool, srsStore, drillFilter, nowMs],
+  const poolStats = useMemo(
+    () => getSrsPoolStats(pool, srsStore, recallStyle, nowMs),
+    [pool, srsStore, recallStyle, nowMs],
+  );
+  const deckCounts = useMemo(
+    () => getDeckQueueCounts(pool, srsStore, recallStyle, dailyNewLimit, burySiblings, nowMs),
+    [pool, srsStore, recallStyle, dailyNewLimit, burySiblings, nowMs],
   );
 
-  const effectiveNewBatchCount = useMemo(() => {
-    if (poolStats.newCount === 0) {
-      return batchSize === 'all' ? poolStats.total : Math.min(batchSize, poolStats.total);
-    }
-    if (batchSize === 'all') return Math.min(20, poolStats.newCount);
-    return Math.min(batchSize, poolStats.newCount);
-  }, [batchSize, poolStats.newCount, poolStats.total]);
+  const activeDirection = activeItem?.direction ?? 'pinpoint';
+  const currentTarget = activeItem?.country ?? null;
+  const isTypingMode = activeDirection === 'identify';
+  const isCram = sessionKind !== 'anki';
 
-  const effectiveDrillCount =
-    batchSize === 'all' ? drillMatchesCount : Math.min(batchSize, drillMatchesCount);
-
-  // Reset typing input & focus when practice target changes
+  // Reset typing input & focus when study card changes
   useEffect(() => {
     setInputValue('');
     setSelectedSugIdx(0);
-    if (
-      phase === 'practice' &&
-      !endlessIntroCountry &&
-      activeStepMode === 'identify' &&
-      !awaitingNext
-    ) {
+    if (phase === 'study' && isTypingMode && !awaitingRating) {
       setTimeout(() => inputRef.current?.focus(), 35);
     }
-  }, [phase, endlessIntroCountry, activeStepMode, currentTarget?.id, awaitingNext, clearedCount]);
+  }, [phase, isTypingMode, activeItem?.cardId, awaitingRating]);
 
   useTypeToFocus({
-    enabled:
-      phase === 'practice' &&
-      !endlessIntroCountry &&
-      activeStepMode === 'identify' &&
-      !awaitingNext,
+    enabled: phase === 'study' && isTypingMode && !awaitingRating,
     inputRef,
     onChar: (ch) => {
       setInputValue((prev) => prev + ch);
       setSelectedSugIdx(0);
-      setShowSuggestions(true);
+      if (typingAutocomplete) setShowSuggestions(true);
     },
     onBackspace: () => {
       setInputValue((prev) => prev.slice(0, -1));
@@ -252,45 +266,28 @@ export function LearnHud({
     },
   });
 
-  // Keyboard shortcuts during Guided Tour & Endless New-Country Intro
+  // Keyboard shortcuts during Geo Preview of brand-new countries
   useEffect(() => {
-    const isTour = phase === 'tour';
-    const isEndlessIntro = phase === 'practice' && Boolean(endlessIntroCountry);
-    if (!isTour && !isEndlessIntro) return;
-
+    if (phase !== 'preview') return;
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('.modal-backdrop')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
-      if (isEndlessIntro && endlessIntroCountry) {
-        if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onEndlessIntroContinue();
-        } else if (e.code === 'KeyK') {
-          e.preventDefault();
-          onEndlessIntroMarkKnown(endlessIntroCountry);
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          onFinishEndless();
-        }
-        return;
-      }
-
-      const activeTourCountry = tourCountries[tourIndex];
+      const activeCountry = previewCountries[previewIndex];
       if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        if (tourIndex >= tourCountries.length - 1) {
-          onTourStartPractice(snowballMix && snowballMixCount > 0);
+        if (previewIndex >= previewCountries.length - 1) {
+          onPreviewFinish();
         } else {
-          onTourNext();
+          onPreviewNext();
         }
-      } else if (e.key === 'ArrowLeft' && tourIndex > 0) {
+      } else if (e.key === 'ArrowLeft' && previewIndex > 0) {
         e.preventDefault();
-        onTourPrev();
-      } else if (e.code === 'KeyK' && activeTourCountry) {
+        onPreviewPrev();
+      } else if (e.code === 'KeyK' && activeCountry) {
         e.preventDefault();
-        onTourMarkKnown(activeTourCountry);
+        onPreviewMarkKnown(activeCountry);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         onExitSession();
@@ -300,24 +297,18 @@ export function LearnHud({
     return () => window.removeEventListener('keydown', onKey);
   }, [
     phase,
-    endlessIntroCountry,
-    tourIndex,
-    tourCountries,
-    snowballMix,
-    snowballMixCount,
-    onTourNext,
-    onTourPrev,
-    onTourMarkKnown,
-    onTourStartPractice,
-    onEndlessIntroContinue,
-    onEndlessIntroMarkKnown,
-    onFinishEndless,
+    previewCountries,
+    previewIndex,
+    onPreviewPrev,
+    onPreviewNext,
+    onPreviewMarkKnown,
+    onPreviewFinish,
     onExitSession,
   ]);
 
-  // Keyboard shortcuts during Active Recall / Review Practice
+  // Keyboard shortcuts during Anki Study & 1-4 Rating
   useEffect(() => {
-    if (phase !== 'practice' || endlessIntroCountry) return;
+    if (phase !== 'study') return;
 
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('.modal-backdrop')) return;
@@ -326,10 +317,43 @@ export function LearnHud({
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement;
 
-      if (awaitingNext) {
-        if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+      // Undo (Ctrl/Cmd+Z or bare Z when not typing in input)
+      if ((e.metaKey || e.ctrlKey) && e.code === 'KeyZ' && canUndoLastRating) {
+        e.preventDefault();
+        onUndoLastRating();
+        return;
+      }
+
+      if (awaitingRating) {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (isCram) {
+          if (e.key === '1') {
+            e.preventDefault();
+            onCramContinue(true);
+          } else if (e.key === 'Enter' || e.key === ' ' || e.key === '2' || e.key === '3') {
+            e.preventDefault();
+            onCramContinue(wasCorrect === false);
+          }
+          return;
+        }
+        if (e.key === '1') {
           e.preventDefault();
-          onNextPracticeItem();
+          onCommitRating(1);
+        } else if (e.key === '2') {
+          e.preventDefault();
+          onCommitRating(2);
+        } else if (e.key === '3') {
+          e.preventDefault();
+          onCommitRating(3);
+        } else if (e.key === '4') {
+          e.preventDefault();
+          onCommitRating(4);
+        } else if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+          e.preventDefault();
+          onCommitRating(suggestedRating);
+        } else if (e.code === 'KeyZ' && !inInput && canUndoLastRating) {
+          e.preventDefault();
+          onUndoLastRating();
         }
         return;
       }
@@ -340,21 +364,32 @@ export function LearnHud({
           onRequestHint();
         } else if (e.code === 'KeyR' || e.code === 'KeyS') {
           e.preventDefault();
-          onRevealOrSkip();
-        } else if (e.code === 'KeyC' && activeStepMode === 'identify') {
+          onShowAnswer();
+        } else if (e.code === 'KeyC' && isTypingMode) {
           e.preventDefault();
           onRecenterTarget();
+        } else if (e.code === 'KeyB' && !isCram) {
+          e.preventDefault();
+          onBuryCurrentCard();
         }
         return;
       }
 
-      if (activeStepMode === 'pinpoint' && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (e.code === 'KeyH' && hintLevel < 2) {
           e.preventDefault();
           onRequestHint();
-        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
+        } else if (e.code === 'KeyR' || e.key === ' ') {
+          if (!isTypingMode) {
+            e.preventDefault();
+            onShowAnswer();
+          }
+        } else if (e.code === 'KeyB' && !isCram) {
           e.preventDefault();
-          onRevealOrSkip();
+          onBuryCurrentCard();
+        } else if (e.code === 'KeyZ' && canUndoLastRating) {
+          e.preventDefault();
+          onUndoLastRating();
         }
       }
     };
@@ -363,22 +398,34 @@ export function LearnHud({
     return () => window.removeEventListener('keydown', onKey);
   }, [
     phase,
-    endlessIntroCountry,
-    awaitingNext,
-    activeStepMode,
+    awaitingRating,
+    isCram,
+    wasCorrect,
+    suggestedRating,
     hintLevel,
-    onNextPracticeItem,
+    isTypingMode,
+    canUndoLastRating,
+    onCommitRating,
+    onCramContinue,
+    onUndoLastRating,
     onRequestHint,
-    onRevealOrSkip,
+    onShowAnswer,
     onRecenterTarget,
+    onBuryCurrentCard,
   ]);
 
   const suggestions = useMemo(() => {
-    if (phase !== 'practice' || activeStepMode !== 'identify' || !showSuggestions || awaitingNext) {
+    if (
+      !typingAutocomplete ||
+      phase !== 'study' ||
+      !isTypingMode ||
+      !showSuggestions ||
+      awaitingRating
+    ) {
       return [];
     }
     const norm = normalizeGeoText(inputValue);
-    if (norm.length < 1) return [];
+    if (norm.length < 2) return [];
     const list: { label: string; sub: string }[] = [];
     const seen = new Set<string>();
     const searchPool = pool.length >= 10 ? pool : COUNTRIES;
@@ -397,11 +444,21 @@ export function LearnHud({
       if (list.length >= 6) break;
     }
     return list;
-  }, [phase, activeStepMode, showSuggestions, awaitingNext, inputValue, pool, learnTrack]);
+  }, [
+    typingAutocomplete,
+    phase,
+    isTypingMode,
+    showSuggestions,
+    awaitingRating,
+    inputValue,
+    pool,
+    learnTrack,
+  ]);
 
   const handleIdentifySubmit = (val?: string) => {
-    if (awaitingNext) {
-      onNextPracticeItem();
+    if (awaitingRating) {
+      if (isCram) onCramContinue(wasCorrect === false);
+      else onCommitRating(suggestedRating);
       return;
     }
     const raw = (val ?? inputValue).trim();
@@ -416,7 +473,7 @@ export function LearnHud({
     }
   };
 
-  // ==================== PHASE 1: LEARN HUB ====================
+  // ==================== PHASE 1: ANKI DECK HUB ====================
   if (phase === 'hub') {
     return (
       <LearnHub
@@ -430,33 +487,34 @@ export function LearnHud({
         nowMs={nowMs}
         recallStyle={recallStyle}
         onRecallStyleChange={onRecallStyleChange}
-        batchSize={batchSize}
-        onBatchSizeChange={onBatchSizeChange}
-        snowballMix={snowballMix}
-        onSnowballMixChange={onSnowballMixChange}
+        dailyNewLimit={dailyNewLimit}
+        onDailyNewLimitChange={onDailyNewLimitChange}
+        burySiblings={burySiblings}
+        onBurySiblingsChange={onBurySiblingsChange}
+        typingAutocomplete={typingAutocomplete}
+        onTypingAutocompleteChange={onTypingAutocompleteChange}
         drillFilter={drillFilter}
         onDrillFilterChange={onDrillFilterChange}
-        onStartSmartEndless={onStartSmartEndless}
-        onStartNextLesson={onStartNextLesson}
-        onStartDueReview={onStartDueReview}
-        onStartDrillKnown={onStartDrillKnown}
+        onStartAnkiStudy={onStartAnkiStudy}
+        onAddExtraNewToday={onAddExtraNewToday}
+        onStartCramKnown={onStartCramKnown}
         onStartTroubleSpots={onStartTroubleSpots}
         onPreviewCluster={onPreviewCluster}
+        onUnsuspendAll={onUnsuspendAll}
         onResetSrs={onResetSrs}
       />
     );
   }
 
-  // ==================== PHASE 2: GUIDED TOUR ====================
-  if (phase === 'tour') {
-    const country = tourCountries[tourIndex];
+  // ==================== PHASE 2: NEW-COUNTRY GEO PREVIEW ====================
+  if (phase === 'preview') {
+    const country = previewCountries[previewIndex];
     if (!country) return null;
     const stats = COUNTRY_STATS_BY_ISO2[country.iso2.toUpperCase()];
     const nearby = getNearbyCountries(country, dataset, 3);
-    const card = srsStore.cards[country.id];
-    const tier = getMasteryTier(card);
-    const pct = tourCountries.length > 0 ? ((tourIndex + 1) / tourCountries.length) * 100 : 0;
-    const isLast = tourIndex >= tourCountries.length - 1;
+    const pct =
+      previewCountries.length > 0 ? ((previewIndex + 1) / previewCountries.length) * 100 : 0;
+    const isLast = previewIndex >= previewCountries.length - 1;
 
     return (
       <>
@@ -464,20 +522,20 @@ export function LearnHud({
           <div className="prompt-card glass-panel hud-interactive">
             <div className="prompt-meta-row">
               <span className="prompt-kicker">
-                <BookOpen size={13} /> Guided Tour · {sessionTitle}
+                <BookOpen size={13} /> New Card Preview · {sessionTitle}
               </span>
               <div className="stat-pills">
-                <span className={`stat-pill tier-pill tier-${tier}`}>{TIER_LABELS[tier]}</span>
+                <span className="stat-pill tier-pill tier-new">New</span>
                 <span className="stat-pill">
-                  {tourIndex + 1}/{tourCountries.length}
+                  {previewIndex + 1}/{previewCountries.length}
                 </span>
                 <button
                   type="button"
                   className="btn btn-ghost"
                   style={{ padding: 3 }}
                   onClick={onExitSession}
-                  title="Back to Roadmap"
-                  aria-label="Exit guided tour"
+                  title="Back to Deck"
+                  aria-label="Exit preview"
                 >
                   <X size={14} />
                 </button>
@@ -501,62 +559,38 @@ export function LearnHud({
               </div>
 
               <div className="prompt-actions">
-                {tourIndex > 0 && (
-                  <button type="button" className="btn" onClick={onTourPrev} title="Previous country">
+                {previewIndex > 0 && (
+                  <button type="button" className="btn" onClick={onPreviewPrev} title="Previous">
                     <ArrowLeft size={14} />
                   </button>
                 )}
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => onTourMarkKnown(country)}
-                  title="I already know this card — schedule it 3 days out (K)"
+                  onClick={() => onPreviewMarkKnown(country)}
+                  title="I already know this cold — graduate as Easy (K)"
                 >
                   <Check size={14} />
                   <span>Know it</span>
                   <kbd className="kbd-hint">K</kbd>
                 </button>
                 {isLast ? (
-                  snowballMix && snowballMixCount > 0 ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => onTourStartPractice(false)}
-                        title="Quiz only the countries from this tour"
-                      >
-                        <span>Just {tourCountries.length}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => onTourStartPractice(true)}
-                        title={`Snowball recall: ${tourCountries.length} new + ${snowballMixCount} previously learned (Space)`}
-                      >
-                        <Shuffle size={13} />
-                        <span>
-                          Recall ({tourCountries.length}+{snowballMixCount})
-                        </span>
-                        <kbd className="kbd-hint dark">Space</kbd>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => onTourStartPractice(false)}
-                      title="Start Recall (Space / Enter)"
-                    >
-                      <span>Start Recall</span>
-                      <kbd className="kbd-hint dark">Space</kbd>
-                    </button>
-                  )
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={onPreviewFinish}
+                    title="Start Recall (Space / Enter)"
+                  >
+                    <span>Start Recall</span>
+                    <ArrowRight size={14} />
+                    <kbd className="kbd-hint dark">Space</kbd>
+                  </button>
                 ) : (
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={onTourNext}
-                    title="Next country (Space / →)"
+                    onClick={onPreviewNext}
+                    title="Next new country (Space / ->)"
                   >
                     <span>Next</span>
                     <ArrowRight size={14} />
@@ -568,9 +602,7 @@ export function LearnHud({
 
             {nearby.length > 0 && (
               <div className="hint-strip">
-                <span className="hint-pill">
-                  Near: {nearby.map((n) => n.name).join(', ')}
-                </span>
+                <span className="hint-pill">Near: {nearby.map((n) => n.name).join(', ')}</span>
                 {stats?.landlocked !== undefined && (
                   <span className="hint-pill">{stats.landlocked ? 'Landlocked' : 'Coastal'}</span>
                 )}
@@ -584,111 +616,23 @@ export function LearnHud({
         </div>
         <LearnWikiAside
           country={country}
-          prefetchNextCountry={tourCountries[tourIndex + 1] ?? null}
+          prefetchNextCountry={previewCountries[previewIndex + 1] ?? null}
         />
       </>
     );
   }
 
-  // ==================== PHASE 2.5: SMART ENDLESS NEW-COUNTRY QUICK INTRO ====================
-  if (phase === 'practice' && endlessIntroCountry) {
-    const stats = COUNTRY_STATS_BY_ISO2[endlessIntroCountry.iso2.toUpperCase()];
-    const nearby = getNearbyCountries(endlessIntroCountry, dataset, 3);
-    return (
-      <>
-        <div className="prompt-stack">
-          <div className="prompt-card glass-panel hud-interactive">
-            <div className="prompt-meta-row">
-              <span className="prompt-kicker">
-                <Sparkles size={13} /> New Card Unlocked · {sessionTitle}
-              </span>
-              <div className="stat-pills">
-                <span className="stat-pill emerald">
-                  {clearedCount} done{endlessNewCount > 0 ? ` · +${endlessNewCount} new` : ''}
-                </span>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ padding: '3px 8px', fontSize: 11.5 }}
-                  onClick={onFinishEndless}
-                  title="Stop endless stream and view summary (Esc)"
-                >
-                  <Flag size={12} />
-                  <span>Finish</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="prompt-main-row">
-              <div className="prompt-target-wrap">
-                <CountryFlag
-                  iso2={endlessIntroCountry.iso2}
-                  size={learnTrack === 'flags' ? 'hero' : 'lg'}
-                />
-                <div>
-                  <h1 className="prompt-target-text">{endlessIntroCountry.name}</h1>
-                  <div className="prompt-subtext">
-                    Capital: <strong style={{ color: '#fde3b4' }}>{endlessIntroCountry.capital}</strong>
-                    {stats?.population ? ` · Pop ${formatPopulation(stats.population)}` : ''}
-                    {` · ${endlessIntroCountry.subregion}`}
-                  </div>
-                </div>
-              </div>
-
-              <div className="prompt-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => onEndlessIntroMarkKnown(endlessIntroCountry)}
-                  title="I already know this card — mark Familiar (K)"
-                >
-                  <Check size={14} />
-                  <span>Know it</span>
-                  <kbd className="kbd-hint">K</kbd>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={onEndlessIntroContinue}
-                  title="Got it — add to recall stream (Space / Enter)"
-                >
-                  <span>Got it</span>
-                  <ArrowRight size={14} />
-                  <kbd className="kbd-hint dark">Space</kbd>
-                </button>
-              </div>
-            </div>
-
-            {nearby.length > 0 && (
-              <div className="hint-strip">
-                <span className="hint-pill">
-                  Near: {nearby.map((n) => n.name).join(', ')}
-                </span>
-                {stats?.landlocked !== undefined && (
-                  <span className="hint-pill">{stats.landlocked ? 'Landlocked' : 'Coastal'}</span>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-        <LearnWikiAside country={endlessIntroCountry} />
-      </>
-    );
-  }
-
-  // ==================== PHASE 3: ACTIVE RECALL LOOP ====================
-  if (phase === 'practice' && currentTarget) {
-    const isTypingMode = activeStepMode === 'identify';
-    const isEndless = sessionKind === 'endless';
-    const pct =
-      !isEndless && totalBatchCount > 0
-        ? Math.min(100, (clearedCount / totalBatchCount) * 100)
-        : 100;
+  // ==================== PHASE 3: ANKI ACTIVE RECALL + 1-4 RATING ====================
+  if (phase === 'study' && activeItem && currentTarget) {
+    const card: SrsCard = activeItem.card;
+    const isLeech = isCardLeech(card);
 
     const hints: string[] = [];
     if (hintLevel >= 1) {
       if (learnTrack === 'capitals' && isTypingMode) {
-        hints.push(`Starts with "${currentTarget.capital[0]}" (${currentTarget.capital.length} chars)`);
+        hints.push(
+          `Starts with "${currentTarget.capital[0]}" (${currentTarget.capital.length} chars)`,
+        );
       } else {
         hints.push(`Region: ${currentTarget.subregion} (${currentTarget.continent})`);
       }
@@ -697,7 +641,9 @@ export function LearnHud({
       if (learnTrack === 'capitals' && isTypingMode) {
         const reveal = currentTarget.capital
           .split(' ')
-          .map((w) => (w.length <= 2 ? w : `${w.slice(0, 2)}${'•'.repeat(Math.max(1, w.length - 2))}`))
+          .map((w) =>
+            w.length <= 2 ? w : `${w.slice(0, 2)}${'•'.repeat(Math.max(1, w.length - 2))}`,
+          )
           .join(' ');
         hints.push(`Pattern: ${reveal}`);
       } else if (learnTrack === 'capitals' && !isTypingMode) {
@@ -708,22 +654,12 @@ export function LearnHud({
       }
     }
 
-    const reasonTag = isEndless
-      ? endlessReason === 'due'
-        ? 'Due'
-        : endlessReason === 'new'
-          ? 'New'
-          : endlessReason === 'retry'
-            ? 'Retry'
-            : 'Reinforce'
-      : null;
-
     const showHeroFlag = learnTrack === 'flags';
     const showNormalFlag =
       !showHeroFlag &&
       (learnTrack === 'capitals'
-        ? isTypingMode || awaitingNext
-        : !isTypingMode || awaitingNext);
+        ? isTypingMode || awaitingRating
+        : !isTypingMode || awaitingRating);
 
     const promptHeading =
       learnTrack === 'capitals'
@@ -731,37 +667,42 @@ export function LearnHud({
           ? currentTarget.name
           : currentTarget.capital
         : learnTrack === 'flags'
-          ? awaitingNext
+          ? awaitingRating
             ? currentTarget.name
             : isTypingMode
               ? 'Name the country for this flag'
               : 'Find this flag on the globe'
           : !isTypingMode
             ? currentTarget.name
-            : awaitingNext
+            : awaitingRating
               ? currentTarget.name
               : 'Name this highlighted country';
 
     const promptSub =
       learnTrack === 'capitals'
         ? isTypingMode
-          ? awaitingNext
+          ? awaitingRating
             ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
             : `Type the capital city of ${currentTarget.name}`
-          : awaitingNext
+          : awaitingRating
             ? `Capital of ${currentTarget.name} · ${currentTarget.subregion}`
             : 'Click the country with this capital on the globe'
         : learnTrack === 'flags'
-          ? awaitingNext
+          ? awaitingRating
             ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
             : isTypingMode
-              ? 'Start typing the country name below'
+              ? 'Type the country name below'
               : 'Click the country with this flag on the globe'
           : !isTypingMode
-            ? 'Click this country on the globe'
-            : awaitingNext
+            ? awaitingRating
+              ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
+              : 'Click this country on the globe'
+            : awaitingRating
               ? `Capital: ${currentTarget.capital} · ${currentTarget.subregion}`
               : 'Start typing anywhere to answer';
+
+    const cramCleared = Math.max(0, cramTotalCount - cramRemainingCount);
+    const cramPct = cramTotalCount > 0 ? Math.min(100, (cramCleared / cramTotalCount) * 100) : 100;
 
     return (
       <>
@@ -769,8 +710,8 @@ export function LearnHud({
           <div className="prompt-card glass-panel hud-interactive">
             <div className="prompt-meta-row">
               <span className="prompt-kicker">
-                {isEndless ? (
-                  <InfinityIcon size={13} />
+                {isCram ? (
+                  <Layers size={13} />
                 ) : learnTrack === 'capitals' ? (
                   <Landmark size={13} />
                 ) : learnTrack === 'flags' ? (
@@ -780,58 +721,119 @@ export function LearnHud({
                 ) : (
                   <Crosshair size={13} />
                 )}
-                {isEndless
-                  ? `Smart Endless · ${sessionTitle}`
-                  : sessionKind === 'review'
-                    ? 'SRS Review'
-                    : sessionKind === 'drill'
-                      ? `Drill · ${sessionTitle}`
-                      : sessionKind === 'snowball'
-                        ? `Snowball · ${sessionTitle}`
-                        : `Practice · ${sessionTitle}`}
-                {reasonTag ? (
-                  <span className={`endless-reason-tag reason-${endlessReason ?? 'reinforce'}`}>
-                    {reasonTag}
-                  </span>
+                <span>
+                  {isCram
+                    ? `${sessionKind === 'trouble' ? 'Trouble Study' : 'Cram'} · ${sessionTitle}`
+                    : `${sessionTitle} · ${directionShortLabel(learnTrack, activeDirection)}`}
+                </span>
+                {isCram ? (
+                  <span className="endless-reason-tag reason-reinforce">FSRS Unchanged</span>
                 ) : (
-                  isRequeuedItem && <span className="requeue-tag">Retry</span>
+                  <>
+                    <span
+                      className={`endless-reason-tag ${
+                        activeItem.queueKind === 'new'
+                          ? 'reason-new'
+                          : activeItem.queueKind === 'learning'
+                            ? 'reason-retry'
+                            : 'reason-due'
+                      }`}
+                    >
+                      {activeItem.isLearnAhead
+                        ? 'Learn-Ahead'
+                        : card.state === 'relearning'
+                          ? 'Relearning'
+                          : activeItem.queueKind === 'new'
+                            ? 'New'
+                            : activeItem.queueKind === 'learning'
+                              ? 'Learning'
+                              : 'Review'}
+                    </span>
+                    {isLeech && (
+                      <span className="leech-tag" title={`${card.lapses} lapses — review facts to anchor memory`}>
+                        <AlertTriangle size={10} /> Leech
+                      </span>
+                    )}
+                  </>
                 )}
               </span>
 
               <div className="stat-pills">
-                {isEndless ? (
-                  <>
-                    <span className="stat-pill emerald">
-                      {clearedCount} done{endlessNewCount > 0 ? ` · +${endlessNewCount} new` : ''}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ padding: '3px 8px', fontSize: 11.5 }}
-                      onClick={onFinishEndless}
-                      title="Finish endless stream and view summary"
-                    >
-                      <Flag size={12} />
-                      <span>Finish</span>
-                    </button>
-                  </>
+                {isCram ? (
+                  <span className="stat-pill emerald">
+                    {cramCleared}/{cramTotalCount}
+                  </span>
                 ) : (
-                  <>
-                    <span className="stat-pill emerald">
-                      {clearedCount}/{totalBatchCount} locked in
+                  <span
+                    className="anki-inline-counters"
+                    title="Remaining today: New · Learning · Review"
+                  >
+                    <span className={`aic new ${activeItem.queueKind === 'new' ? 'active' : ''}`}>
+                      {liveQueueCounts.newCount}
                     </span>
+                    <span className="aic-sep">+</span>
+                    <span
+                      className={`aic learning ${activeItem.queueKind === 'learning' ? 'active' : ''}`}
+                    >
+                      {liveQueueCounts.learningCount}
+                    </span>
+                    <span className="aic-sep">+</span>
+                    <span
+                      className={`aic review ${activeItem.queueKind === 'review' ? 'active' : ''}`}
+                    >
+                      {liveQueueCounts.reviewCount}
+                    </span>
+                  </span>
+                )}
+
+                {canUndoLastRating && !isCram && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ padding: 3 }}
+                    onClick={onUndoLastRating}
+                    title="Undo last rating (Z / Ctrl+Z)"
+                    aria-label="Undo last rating"
+                  >
+                    <Undo2 size={13} />
+                  </button>
+                )}
+
+                {!isCram && !awaitingRating && (
+                  <>
                     <button
                       type="button"
                       className="btn btn-ghost"
                       style={{ padding: 3 }}
-                      onClick={onExitSession}
-                      title="Back to Roadmap"
-                      aria-label="Exit practice session"
+                      onClick={onBuryCurrentCard}
+                      title="Bury card until tomorrow (B)"
+                      aria-label="Bury card until tomorrow"
                     >
-                      <X size={14} />
+                      <EyeOff size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ padding: 3 }}
+                      onClick={onSuspendCurrentCard}
+                      title="Suspend card (exclude from future reviews)"
+                      aria-label="Suspend card"
+                    >
+                      <Ban size={13} />
                     </button>
                   </>
                 )}
+
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: 3 }}
+                  onClick={onExitSession}
+                  title="Finish & view session summary"
+                  aria-label="Exit study session"
+                >
+                  <X size={14} />
+                </button>
               </div>
             </div>
 
@@ -843,15 +845,26 @@ export function LearnHud({
                   <h1 className="prompt-target-text">{promptHeading}</h1>
                   <div className="prompt-subtext">
                     {promptSub}
-                    {!isTypingMode && !awaitingNext && (
+                    {!isTypingMode && !awaitingRating && (
                       <>
                         {' · '}
-                        <span className="strike-dots" title={`${maxAttempts - attemptsUsed} attempts left`}>
+                        <span
+                          className="strike-dots"
+                          title={`${maxAttempts - attemptsUsed} attempts left`}
+                        >
                           {Array.from({ length: maxAttempts }).map((_, i) => (
-                            <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
+                            <span
+                              key={i}
+                              className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`}
+                            />
                           ))}
                         </span>
                       </>
+                    )}
+                    {awaitingRating && lastResponseMs !== null && (
+                      <span className="response-time-pill">
+                        {(lastResponseMs / 1000).toFixed(1)}s
+                      </span>
                     )}
                   </div>
                 </div>
@@ -869,7 +882,7 @@ export function LearnHud({
                   </button>
                 )}
 
-                {!awaitingNext ? (
+                {!awaitingRating && (
                   <>
                     <button
                       type="button"
@@ -885,34 +898,21 @@ export function LearnHud({
                     <button
                       type="button"
                       className="btn"
-                      onClick={onRevealOrSkip}
+                      onClick={onShowAnswer}
                       title={
-                        isTypingMode
-                          ? 'Reveal answer and re-queue (Alt+R)'
-                          : 'Reveal answer and re-queue (R)'
+                        isTypingMode ? 'Show Answer (Alt+R)' : 'Show Answer (Space / R)'
                       }
                     >
                       <SkipForward size={14} />
-                      <span>Reveal</span>
-                      <kbd className="kbd-hint">{isTypingMode ? '⌥R' : 'R'}</kbd>
+                      <span>Show Answer</span>
+                      <kbd className="kbd-hint">{isTypingMode ? '⌥R' : 'Space'}</kbd>
                     </button>
                   </>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={onNextPracticeItem}
-                    title="Continue (Space / Enter)"
-                  >
-                    <span>{wasCorrect ? 'Continue' : 'Next'}</span>
-                    <ArrowRight size={14} />
-                    <kbd className="kbd-hint dark">{isTypingMode ? '↵' : 'Space'}</kbd>
-                  </button>
                 )}
               </div>
             </div>
 
-            {hints.length > 0 && (
+            {hints.length > 0 && !awaitingRating && (
               <div className="hint-strip">
                 {hints.map((h) => (
                   <span key={h} className="hint-pill">
@@ -922,9 +922,65 @@ export function LearnHud({
               </div>
             )}
 
-            <div className="thin-progress-track">
-              <div className="thin-progress-fill" style={{ width: `${pct}%` }} />
-            </div>
+            {/* Anki 1-4 Rating Bar (or Cram Continue Bar) */}
+            {awaitingRating && !isCram && (
+              <div className="anki-rating-section">
+                <div className="anki-rating-header">
+                  <span>Rate your recall</span>
+                  <span className="anki-rating-hint">
+                    Press <kbd className="kbd-hint">Space</kbd> for suggested ·{' '}
+                    <kbd className="kbd-hint">1</kbd>–<kbd className="kbd-hint">4</kbd> to override
+                  </span>
+                </div>
+                <div className="anki-rating-grid" role="group" aria-label="Anki recall rating">
+                  {ratingPreviews.map((prev) => {
+                    const isSuggested = prev.rating === suggestedRating;
+                    return (
+                      <button
+                        key={prev.rating}
+                        type="button"
+                        className={`anki-rate-btn ${RATING_CLASSES[prev.rating]} ${isSuggested ? 'suggested' : ''}`}
+                        onClick={() => onCommitRating(prev.rating)}
+                      >
+                        <span className="anki-rate-top">
+                          <kbd className="anki-rate-key">{prev.rating}</kbd>
+                          <span className="anki-rate-label">{prev.label}</span>
+                        </span>
+                        <span className="anki-rate-interval">{prev.intervalText}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {awaitingRating && isCram && (
+              <div className="anki-cram-actions">
+                <button
+                  type="button"
+                  className={`btn ${wasCorrect === false ? 'btn-danger-soft' : ''}`}
+                  onClick={() => onCramContinue(true)}
+                >
+                  <span>Practice Again</span>
+                  <kbd className="kbd-hint">1</kbd>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => onCramContinue(false)}
+                >
+                  <span>Got It · Next</span>
+                  <ArrowRight size={14} />
+                  <kbd className="kbd-hint dark">Space</kbd>
+                </button>
+              </div>
+            )}
+
+            {isCram && (
+              <div className="thin-progress-track">
+                <div className="thin-progress-fill" style={{ width: `${cramPct}%` }} />
+              </div>
+            )}
           </div>
 
           {feedback && (
@@ -937,11 +993,13 @@ export function LearnHud({
           )}
         </div>
 
-        {/* Desktop-only Side Wikipedia Panel after revealing/missing a country */}
-        {awaitingNext && wasCorrect === false && <LearnWikiAside country={currentTarget} />}
+        {/* Side Wikipedia & Fun Fact Panel when missed OR when card is a Leech */}
+        {awaitingRating && (wasCorrect === false || isLeech) && (
+          <LearnWikiAside country={currentTarget} />
+        )}
 
-        {/* Bottom Typing Dock when step is Identify / Type Capital / Name Flag */}
-        {isTypingMode && (
+        {/* Bottom Typing Dock for Identify / Type Capital / Name Flag */}
+        {isTypingMode && !awaitingRating && (
           <div className="bottom-dock">
             {suggestions.length > 0 && (
               <div className="suggestions-list glass-panel hud-interactive">
@@ -982,7 +1040,9 @@ export function LearnHud({
                   setInputValue(e.target.value);
                   setSelectedSugIdx(0);
                 }}
-                onFocus={() => setShowSuggestions(true)}
+                onFocus={() => {
+                  if (typingAutocomplete) setShowSuggestions(true);
+                }}
                 onBlur={() => setTimeout(() => setShowSuggestions(false), 140)}
                 onKeyDown={(e) => {
                   if (suggestions.length > 0) {
@@ -996,19 +1056,17 @@ export function LearnHud({
                   }
                 }}
                 placeholder={
-                  awaitingNext
-                    ? 'Press Enter to continue...'
-                    : learnTrack === 'capitals'
-                      ? `Type the capital of ${currentTarget.name}...`
-                      : learnTrack === 'flags'
-                        ? 'Type the country for this flag...'
-                        : 'Type the highlighted country...'
+                  learnTrack === 'capitals'
+                    ? `Type the capital of ${currentTarget.name}...`
+                    : learnTrack === 'flags'
+                      ? 'Type the country for this flag...'
+                      : 'Type the highlighted country...'
                 }
                 autoComplete="off"
                 spellCheck={false}
               />
               <button type="submit" className="btn btn-primary">
-                {awaitingNext ? 'Next' : 'Check'}
+                Check
               </button>
             </form>
           </div>
@@ -1018,29 +1076,36 @@ export function LearnHud({
   }
 
   // ==================== PHASE 4: SESSION COMPLETE ====================
-  const cleanCount = sessionSummary.filter((s) => s.firstPassClean).length;
   const totalPracticed = sessionSummary.length;
+  const retainedCount = sessionSummary.filter((s) => s.firstRating >= 2).length;
+  const retentionPct =
+    totalPracticed > 0 ? Math.round((retainedCount / totalPracticed) * 100) : 100;
+  const ratingCounts = {
+    1: sessionSummary.filter((s) => s.lastRating === 1).length,
+    2: sessionSummary.filter((s) => s.lastRating === 2).length,
+    3: sessionSummary.filter((s) => s.lastRating === 3).length,
+    4: sessionSummary.filter((s) => s.lastRating === 4).length,
+  };
 
   return (
-    <aside className="summary-panel glass-panel hud-interactive" aria-label="Learn session summary">
+    <aside className="summary-panel glass-panel hud-interactive" aria-label="Study session summary">
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div className="brand-mark" style={{ width: 34, height: 34 }}>
           <Sparkles size={18} />
         </div>
         <div>
           <h2 className="summary-title">
-            {sessionKind === 'endless'
-              ? 'Endless Session Complete'
-              : sessionKind === 'review'
-                ? 'Review Complete'
-                : sessionKind === 'drill'
-                  ? 'Drill Complete'
-                  : sessionKind === 'snowball'
-                    ? 'Snowball Complete'
-                    : 'Lesson Complete'}
+            {isCram
+              ? sessionKind === 'trouble'
+                ? 'Trouble Drill Complete'
+                : 'Cram Session Complete'
+              : deckCounts.totalActionable === 0
+                ? 'All Caught Up Today!'
+                : 'Study Session Paused'}
           </h2>
           <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
             {sessionTitle}
+            {isCram ? ' · FSRS schedules unchanged' : ''}
           </div>
         </div>
       </div>
@@ -1048,109 +1113,118 @@ export function LearnHud({
       <div className="summary-metrics">
         <div className="metric-box">
           <span className="metric-value" style={{ color: 'var(--accent-emerald)' }}>
-            {cleanCount}/{totalPracticed}
+            {retentionPct}%
           </span>
-          <span className="metric-label">1st-Try</span>
+          <span className="metric-label">Retention</span>
         </div>
         <div className="metric-box">
           <span className="metric-value" style={{ color: 'var(--accent-familiar)' }}>
-            {poolStats.masteredCount + poolStats.familiarCount}/{poolStats.total}
+            {totalPracticed}
           </span>
-          <span className="metric-label">Solid</span>
+          <span className="metric-label">Cards</span>
         </div>
         <div className="metric-box">
           <span className="metric-value" style={{ color: 'var(--accent-gold)' }}>
-            {poolStats.dueCount}
+            {poolStats.masteredCount}/{poolStats.total}
           </span>
-          <span className="metric-label">Due Left</span>
+          <span className="metric-label">Mature</span>
         </div>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <div className="lists-section-label">
-          <Clock size={12} /> Updated Spaced Repetition Schedule
+      {!isCram && totalPracticed > 0 && (
+        <div className="anki-summary-ratings">
+          <span className="asr-pill again">Again {ratingCounts[1]}</span>
+          <span className="asr-pill hard">Hard {ratingCounts[2]}</span>
+          <span className="asr-pill good">Good {ratingCounts[3]}</span>
+          <span className="asr-pill easy">Easy {ratingCounts[4]}</span>
         </div>
-        <div className="summary-missed-list">
-          {sessionSummary.map((item) => {
-            const card = srsStore.cards[item.country.id];
-            const tier = getMasteryTier(card);
-            const nextDueLabel = card ? formatTimeUntilReview(card.nextReviewAt, nowMs) : 'New';
-            return (
-              <button
-                key={item.country.id}
-                type="button"
-                className={`learn-summary-row tier-${tier}`}
-                onClick={() => onFlyToCountry(item.country.id)}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <CountryFlag iso2={item.country.iso2} size="xs" />
-                  <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {item.country.name}
-                  </strong>
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, fontSize: 11.5 }}>
-                  <span className={`try-badge tier-badge-${tier}`}>{TIER_LABELS[tier]}</span>
-                  <span style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
-                    {nextDueLabel}
+      )}
+
+      {sessionSummary.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div className="lists-section-label">
+            <Clock size={12} /> {isCram ? 'Cards Practiced' : 'Updated FSRS-5 Schedule'}
+          </div>
+          <div className="summary-missed-list">
+            {sessionSummary.map((item) => {
+              const card = srsStore.cards[item.cardId];
+              const tier = getCardMasteryTier(card);
+              const nextDueLabel = card && card.state !== 'new'
+                ? formatTimeUntilReview(card.dueAt, nowMs)
+                : 'New';
+              return (
+                <button
+                  key={item.cardId}
+                  type="button"
+                  className={`learn-summary-row tier-${tier}`}
+                  onClick={() => onFlyToCountry(item.country.id)}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                    <CountryFlag iso2={item.country.iso2} size="xs" />
+                    <strong
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.country.name}
+                    </strong>
+                    <span className="dir-chip">
+                      {directionShortLabel(learnTrack, item.direction)}
+                    </span>
                   </span>
-                  <MapPin size={12} color="var(--text-muted)" />
-                </span>
-              </button>
-            );
-          })}
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      flexShrink: 0,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <span className={`try-badge tier-badge-${tier}`}>{TIER_LABELS[tier]}</span>
+                    <span style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                      {nextDueLabel}
+                    </span>
+                    <MapPin size={12} color="var(--text-muted)" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="summary-actions">
-        <button
-          type="button"
-          className="btn btn-primary"
-          style={{ flex: '1 1 100%' }}
-          onClick={onStartSmartEndless}
-        >
-          <InfinityIcon size={15} />
-          <span>Continue Smart Endless</span>
-        </button>
-        {poolStats.dueCount > 0 && (
+        {deckCounts.totalActionable > 0 && (
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ flex: '1 1 100%' }}
+            onClick={() => onStartAnkiStudy()}
+          >
+            <Play size={15} />
+            <span>Continue Studying ({deckCounts.totalActionable} left)</span>
+          </button>
+        )}
+        {deckCounts.totalActionable === 0 && deckCounts.newUnseenTotal > 0 && (
           <button
             type="button"
             className="btn btn-amber-soft"
-            style={{ flex: 1 }}
-            onClick={() => onStartDueReview()}
+            style={{ flex: '1 1 100%' }}
+            onClick={() => {
+              onAddExtraNewToday(5);
+              onStartAnkiStudy();
+            }}
           >
-            <Clock size={15} />
-            <span>Review Due ({poolStats.dueCount})</span>
-          </button>
-        )}
-        {poolStats.newCount > 0 && (
-          <button
-            type="button"
-            className="btn"
-            style={{ flex: 1 }}
-            onClick={() => onStartNextLesson()}
-          >
-            <Play size={15} />
-            <span>
-              {snowballMix && learnedTotalCount > 0
-                ? `Learn +${effectiveNewBatchCount} (Mix)`
-                : `Learn Next ${effectiveNewBatchCount}`}
-            </span>
-          </button>
-        )}
-        {learnedTotalCount > 0 && effectiveDrillCount > 0 && (
-          <button
-            type="button"
-            className="btn btn-teal-soft"
-            style={{ flex: 1 }}
-            onClick={() => onStartDrillKnown()}
-          >
-            <Target size={15} />
-            <span>Drill Known ({effectiveDrillCount})</span>
+            <Plus size={15} />
+            <span>Unlock &amp; Study +5 More New Cards</span>
           </button>
         )}
         <button type="button" className="btn" style={{ flex: '1 1 100%' }} onClick={onExitSession}>
           <RotateCcw size={14} />
-          <span>Back to Roadmap</span>
+          <span>Back to Deck</span>
         </button>
       </div>
     </aside>

@@ -2,6 +2,7 @@ import type { GlobeTheme } from '../globe/GlobeEngine';
 import type {
   DrillFilter,
   LearnBatchSize,
+  LearnDailyNewLimit,
   LearnRecallStyle,
   LearnTrack,
 } from './srs';
@@ -31,6 +32,9 @@ export interface UserPreferences {
   blitzAutoPan: boolean;
   learnTrack: LearnTrack;
   learnRecallStyle: LearnRecallStyle;
+  learnDailyNewLimit: LearnDailyNewLimit;
+  learnBurySiblings: boolean;
+  learnTypingAutocomplete: boolean;
   learnBatchSize: LearnBatchSize;
   learnSnowballMix: boolean;
   learnDrillFilter: DrillFilter;
@@ -53,6 +57,9 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   blitzAutoPan: true,
   learnTrack: 'countries',
   learnRecallStyle: 'mixed',
+  learnDailyNewLimit: 10,
+  learnBurySiblings: true,
+  learnTypingAutocomplete: false,
   learnBatchSize: 5,
   learnSnowballMix: true,
   learnDrillFilter: 'all-learned',
@@ -111,6 +118,17 @@ export function sanitizePreferences(raw: unknown): UserPreferences {
     learnRecallStyle: isOneOf(p.learnRecallStyle, ['mixed', 'pinpoint', 'identify'] as const)
       ? p.learnRecallStyle
       : DEFAULT_PREFERENCES.learnRecallStyle,
+    learnDailyNewLimit: isOneOf(p.learnDailyNewLimit, [5, 10, 20, 999] as const)
+      ? p.learnDailyNewLimit
+      : DEFAULT_PREFERENCES.learnDailyNewLimit,
+    learnBurySiblings:
+      typeof p.learnBurySiblings === 'boolean'
+        ? p.learnBurySiblings
+        : DEFAULT_PREFERENCES.learnBurySiblings,
+    learnTypingAutocomplete:
+      typeof p.learnTypingAutocomplete === 'boolean'
+        ? p.learnTypingAutocomplete
+        : DEFAULT_PREFERENCES.learnTypingAutocomplete,
     learnBatchSize: isOneOf(p.learnBatchSize, [5, 10, 'all'] as const)
       ? p.learnBatchSize
       : DEFAULT_PREFERENCES.learnBatchSize,

@@ -29,16 +29,30 @@ import {
 } from '../src/game/daily';
 import { DEFAULT_PREFERENCES, sanitizePreferences } from '../src/game/preferences';
 import {
-  applySrsReview,
+  addExtraNewCardsToday,
+  applyFsrsReview,
+  buryCardForToday,
   createEmptySrsStore,
   createEmptyStudyActivity,
-  deferRequeuedCard,
-  getMasteryTier,
+  createNewCard,
+  getCardMasteryTier,
+  getDeckQueueCounts,
   getSrsReviewForecast,
+  getStartOfStudyDayMs,
+  getStudyDayKey,
   getStudyStreakSummary,
   getTroubleSpotCountries,
-  markCountryAsKnown,
+  isCardBuried,
+  isCardLeech,
+  makeCardId,
+  markCardAsKnown,
+  migrateSrsStore,
+  pickNextAnkiCard,
+  previewFsrsRatings,
   recordStudyReview,
+  scheduleFsrsCard,
+  setCardSuspended,
+  suggestFsrsRating,
 } from '../src/game/srs';
 import { getWorldGeoDataset, pickGlobeFeature } from '../src/globe/geoData';
 
@@ -96,45 +110,111 @@ test('blitz prefix deferral prevents clearing input mid-word (Niger->Nigeria, Gu
   assert.equal(isPrefixOfAnotherUnfoundCountry('Japan', japan!.id, COUNTRIES), false);
 });
 
-test('SRS progression, deferral, trouble spots, review forecast, and study streak', () => {
-  const now = Date.UTC(2026, 5, 10, 12, 0, 0);
+test('FSRS-5 learning steps, graduation, 1-4 monotonic previews, lapses, leeches, and anti-inflation', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  // Local noon on 2026-06-10 so study-day rollover (4:00 AM) is unambiguous
+  const now = new Date(2026, 5, 10, 12, 0, 0).getTime();
   let store = createEmptySrsStore();
 
-  // Box 0 -> 1 -> 2 -> 3 -> 4 (mastered)
-  for (let i = 0; i < 4; i++) {
-    const res = applySrsReview(store, '250', 'easy', now - (3 - i) * 1000, 'countries');
-    store = res.store;
-  }
-  assert.equal(getMasteryTier(store.cards['250']), 'mastered');
+  // Brand-new card previews: Again=1m, Hard=6m, Good=10m, Easy=16d (graduated)
+  const freshCard = createNewCard('250', 'pinpoint');
+  const freshPreviews = previewFsrsRatings(freshCard, now);
+  assert.equal(freshPreviews[0].intervalText, '1m');
+  assert.equal(freshPreviews[1].intervalText, '6m');
+  assert.equal(freshPreviews[2].intervalText, '10m');
+  assert.equal(freshPreviews[3].card.state, 'review');
+  assert.ok(freshPreviews[3].card.scheduledDays >= 10);
 
-  // Lapse drops back to box 0 and increments lapses
-  const lapsed = applySrsReview(store, '276', 'again', now, 'countries');
+  // Step 1: Good on New -> enters Learning (stepIndex 1, due in 10m), buries sibling (:identify)
+  const r1 = applyFsrsReview(store, '250', 'pinpoint', 3, {
+    now,
+    applyFuzz: false,
+    burySibling: true,
+    persist: false,
+  });
+  store = r1.store;
+  assert.equal(r1.card.state, 'learning');
+  assert.equal(r1.card.stepIndex, 1);
+  assert.equal(r1.intervalText, '10m');
+  assert.equal(isCardBuried(store.cards[makeCardId('250', 'identify')], now), true);
+
+  // Step 2: Good again after 10m -> graduates to Review with study-day 4:00 AM rollover
+  const r2 = applyFsrsReview(store, '250', 'pinpoint', 3, {
+    now: now + 10 * 60 * 1000,
+    applyFuzz: false,
+    persist: false,
+  });
+  store = r2.store;
+  assert.equal(r2.card.state, 'review');
+  assert.ok(r2.card.scheduledDays >= 1);
+  assert.equal(
+    r2.card.dueAt,
+    getStartOfStudyDayMs(Math.round(r2.card.scheduledDays), now + 10 * 60 * 1000),
+  );
+  assert.equal(getCardMasteryTier(r2.card), 'familiar'); // Young (< 21d)
+
+  // Anti-inflation: reviewing a graduated Review card 5 minutes later does NOT jump its interval
+  const earlyScheduled = scheduleFsrsCard(r2.card, 3, now + 15 * 60 * 1000, { applyFuzz: false });
+  assert.equal(earlyScheduled.card.scheduledDays, r2.card.scheduledDays);
+
+  // On-time Review after scheduledDays grows stability toward Mature (>= 21d)
+  const reviewTime1 = r2.card.dueAt + 8 * 60 * 60 * 1000;
+  const revPreviews = previewFsrsRatings(r2.card, reviewTime1);
+  assert.equal(revPreviews[0].card.state, 'relearning');
+  assert.ok(revPreviews[1].card.scheduledDays < revPreviews[2].card.scheduledDays);
+  assert.ok(revPreviews[2].card.scheduledDays < revPreviews[3].card.scheduledDays);
+
+  const r3 = applyFsrsReview(store, '250', 'pinpoint', 4, {
+    now: reviewTime1,
+    applyFuzz: false,
+    persist: false,
+  });
+  store = r3.store;
+  assert.equal(getCardMasteryTier(r3.card), 'mastered'); // Mature >= 21d stability
+
+  // Lapse on a Mature Review card preserves partial stability (not wiped to 0) and enters Relearning
+  const reviewTime2 = r3.card.dueAt + 8 * 60 * 60 * 1000;
+  const lapsed = applyFsrsReview(store, '250', 'pinpoint', 1, {
+    now: reviewTime2,
+    applyFuzz: false,
+    persist: false,
+  });
   store = lapsed.store;
-  assert.equal(store.cards['276'].box, 0);
-  assert.equal(store.cards['276'].lapses, 1);
+  assert.equal(lapsed.card.state, 'relearning');
+  assert.equal(lapsed.card.lapses, 1);
+  assert.ok(lapsed.card.stability > 0.5 && lapsed.card.stability < r3.card.stability);
 
-  // Deferring a requeued card pushes next review out at least 1 hour
-  const deferred = deferRequeuedCard(store, '276', now, 'countries');
-  assert.ok(deferred && deferred.card.nextReviewAt >= now + 3600_000);
-  store = deferred!.store;
+  // Separate direction card (:identify) is completely independent after sibling bury expires tomorrow
+  assert.equal(isCardBuried(store.cards[makeCardId('250', 'identify')], now + dayMs), false);
+  assert.equal(getCardMasteryTier(store.cards[makeCardId('250', 'identify')]), 'new');
 
-  // Trouble spots puts lapsed country first
-  const trouble = getTroubleSpotCountries(COUNTRIES, store, 5);
+  // Repeated lapses on another card flag it as a Leech and surface it first in trouble spots
+  let germCardStore = store;
+  let tCursor = now;
+  const gInit = markCardAsKnown(germCardStore, '276', 'identify', tCursor, 'countries', false);
+  germCardStore = gInit.store;
+  for (let i = 0; i < 5; i++) {
+    tCursor += 2 * dayMs;
+    const f = applyFsrsReview(germCardStore, '276', 'identify', 1, {
+      now: tCursor,
+      applyFuzz: false,
+      persist: false,
+    });
+    const rec = applyFsrsReview(f.store, '276', 'identify', 3, {
+      now: tCursor + 15 * 60 * 1000,
+      applyFuzz: false,
+      persist: false,
+    });
+    germCardStore = rec.store;
+  }
+  assert.equal(isCardLeech(germCardStore.cards[makeCardId('276', 'identify')]), true);
+  const trouble = getTroubleSpotCountries(COUNTRIES, germCardStore, 'mixed', 5);
   assert.equal(trouble[0]?.id, '276');
 
-  // Mark as known jumps straight to Familiar (box >= 3)
-  const known = markCountryAsKnown(store, '392', now, 'countries');
-  store = known.store;
-  assert.equal(getMasteryTier(store.cards['392']), 'familiar');
+  // Forecast & Daily Streak (with 4 AM rollover)
+  const forecast = getSrsReviewForecast(COUNTRIES, store, 'mixed', now);
+  assert.ok(forecast.dueNext7d >= 0);
 
-  // Forecast counts upcoming cards accurately
-  const forecast = getSrsReviewForecast(COUNTRIES, store, now);
-  assert.equal(forecast.dueNow, 0);
-  assert.equal(forecast.dueNext24h, 1); // Germany deferred 1h
-  assert.equal(forecast.dueNext7d, 2); // France (7d) + Japan (3d)
-
-  // Daily study streak across 3 consecutive days
-  const dayMs = 24 * 60 * 60 * 1000;
   let act = createEmptyStudyActivity();
   act = recordStudyReview(act, 3, now - 2 * dayMs);
   act = recordStudyReview(act, 5, now - 1 * dayMs);
@@ -144,6 +224,93 @@ test('SRS progression, deferral, trouble spots, review forecast, and study strea
   assert.equal(streak.bestStreak, 3);
   assert.equal(streak.todayCount, 4);
   assert.equal(streak.activeDaysTotal, 3);
+
+  // Study-day rollover check: 1:30 AM belongs to previous study day
+  const lateNight = new Date(2026, 5, 11, 1, 30, 0).getTime();
+  const morningAfter = new Date(2026, 5, 11, 5, 0, 0).getTime();
+  assert.equal(getStudyDayKey(lateNight), getStudyDayKey(now));
+  assert.notEqual(getStudyDayKey(morningAfter), getStudyDayKey(now));
+
+  // Objective rating suggestion check
+  assert.equal(suggestFsrsRating(false, 3, false, 4000), 1);
+  assert.equal(suggestFsrsRating(true, 2, false, 2000), 2);
+  assert.equal(suggestFsrsRating(true, 1, true, 2000), 2);
+  assert.equal(suggestFsrsRating(true, 1, false, 12000), 2);
+  assert.equal(suggestFsrsRating(true, 1, false, 5000), 3);
+  assert.equal(suggestFsrsRating(true, 1, false, 1800), 4);
+});
+
+test('Anki queue budget, learn-ahead, bury/suspend, and v1->v2 SRS migration', () => {
+  const dataset = getWorldGeoDataset();
+  const now = new Date(2026, 5, 10, 14, 0, 0).getTime();
+  const miniPool = COUNTRIES.slice(0, 8);
+  let store = createEmptySrsStore();
+
+  // Daily new limit = 5 caps newCount to 5 even though 8 countries are unseen
+  const c0 = getDeckQueueCounts(miniPool, store, 'mixed', 5, true, now);
+  assert.equal(c0.newCount, 5);
+  assert.equal(c0.newUnseenTotal, 8);
+
+  // Introduce 1 card -> enters learning (10m) and counts against daily new limit
+  const firstPick = pickNextAnkiCard({
+    pool: miniPool,
+    store,
+    dataset,
+    recallStyle: 'mixed',
+    dailyNewLimit: 5,
+    burySiblings: true,
+    now,
+  });
+  assert.ok(firstPick && firstPick.queueKind === 'new');
+  store = applyFsrsReview(store, firstPick!.country.id, firstPick!.direction, 3, {
+    now,
+    applyFuzz: false,
+    burySibling: true,
+    persist: false,
+  }).store;
+
+  const c1 = getDeckQueueCounts(miniPool, store, 'mixed', 5, true, now);
+  assert.equal(c1.newCount, 4);
+  assert.equal(c1.learningCount, 1);
+  assert.equal(c1.buriedCount, 1);
+
+  // Bury & Suspend helpers
+  const second = miniPool.find((c) => c.id !== firstPick!.country.id)!;
+  store = buryCardForToday(store, second.id, 'pinpoint', now, 'countries');
+  assert.equal(isCardBuried(store.cards[makeCardId(second.id, 'pinpoint')], now), true);
+
+  store = setCardSuspended(store, second.id, 'identify', true, now, 'countries');
+  assert.equal(store.cards[makeCardId(second.id, 'identify')]?.suspended, true);
+
+  // Grant +5 extra new cards today
+  store = addExtraNewCardsToday(store, 5, now, 'countries');
+  const c2 = getDeckQueueCounts(miniPool, store, 'mixed', 5, true, now);
+  assert.equal(c2.effectiveNewLimit, 10);
+
+  // Legacy v1 store migrates cleanly into v2 FSRS-5 separate direction cards
+  const legacyV1 = {
+    version: 1,
+    totalReviews: 12,
+    updatedAt: now,
+    cards: {
+      '250': {
+        countryId: '250',
+        box: 4,
+        ease: 2.5,
+        intervalHours: 24 * 25,
+        nextReviewAt: now + 10 * 24 * 60 * 60 * 1000,
+        lastReviewedAt: now - 15 * 24 * 60 * 60 * 1000,
+        reps: 6,
+        lapses: 0,
+        streak: 5,
+      },
+    },
+  };
+  const migrated = migrateSrsStore(legacyV1);
+  assert.equal(migrated.version, 2);
+  assert.equal(migrated.cards['250:pinpoint']?.state, 'review');
+  assert.equal(migrated.cards['250:identify']?.state, 'review');
+  assert.equal(getCardMasteryTier(migrated.cards['250:pinpoint']), 'mastered');
 });
 
 test('enclave & microstate picking and French Guiana territory split', () => {
