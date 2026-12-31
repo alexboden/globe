@@ -257,6 +257,7 @@ export function LearnHud({
   useTypeToFocus({
     enabled: phase === 'study' && isTypingMode && !awaitingRating,
     inputRef,
+    ignoreKeys: ['?'],
     onChar: (ch) => {
       setInputValue((prev) => prev + ch);
       setSelectedSugIdx(0);
@@ -313,7 +314,7 @@ export function LearnHud({
     if (phase !== 'study') return;
 
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.modal-backdrop')) return;
+      if (e.isComposing || document.querySelector('.modal-backdrop')) return;
       const inInput =
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -327,7 +328,7 @@ export function LearnHud({
       }
 
       if (awaitingRating) {
-        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
         if (isCram) {
           if (e.key === '1') {
             e.preventDefault();
@@ -360,14 +361,21 @@ export function LearnHud({
         return;
       }
 
-      if (e.altKey && !e.metaKey && !e.ctrlKey) {
-        if (e.code === 'KeyH' && hintLevel < 2) {
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === '?') {
           e.preventDefault();
-          onRequestHint();
-        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
+          if (hintLevel < 2) onRequestHint();
+          return;
+        }
+        if (e.key === 'Enter' && e.shiftKey) {
           e.preventDefault();
           onShowAnswer();
-        } else if (e.code === 'KeyC' && isTypingMode) {
+          return;
+        }
+      }
+
+      if (e.altKey && !e.metaKey && !e.ctrlKey) {
+        if (e.code === 'KeyC' && isTypingMode) {
           e.preventDefault();
           onRecenterTarget();
         } else if (e.code === 'KeyB' && !isCram) {
@@ -377,11 +385,8 @@ export function LearnHud({
         return;
       }
 
-      if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (e.code === 'KeyH' && hintLevel < 2) {
-          e.preventDefault();
-          onRequestHint();
-        } else if (e.code === 'KeyR' || e.key === ' ') {
+      if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (e.key === ' ') {
           if (!isTypingMode) {
             e.preventDefault();
             onShowAnswer();
@@ -898,23 +903,23 @@ export function LearnHud({
                       className="btn"
                       onClick={onRequestHint}
                       disabled={hintLevel >= 2}
-                      title={isTypingMode ? 'Show a hint (Alt+H)' : 'Show a hint (H)'}
+                      title="Show a hint (?)"
                     >
                       <Lightbulb size={14} />
                       <span>Hint</span>
-                      <kbd className="kbd-hint">{isTypingMode ? '⌥H' : 'H'}</kbd>
+                      <kbd className="kbd-hint">?</kbd>
                     </button>
                     <button
                       type="button"
                       className="btn"
                       onClick={onShowAnswer}
                       title={
-                        isTypingMode ? 'Show Answer (Alt+R)' : 'Show Answer (Space / R)'
+                        isTypingMode ? 'Show Answer (Shift+Enter)' : 'Show Answer (Shift+Enter / Space)'
                       }
                     >
                       <SkipForward size={14} />
                       <span>Show Answer</span>
-                      <kbd className="kbd-hint">{isTypingMode ? '⌥R' : 'Space'}</kbd>
+                      <kbd className="kbd-hint">⇧↵</kbd>
                     </button>
                   </>
                 )}

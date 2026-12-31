@@ -103,6 +103,7 @@ export function DailyHud({
   useTypeToFocus({
     enabled: !completedRecord && isTyping && !awaitingNext,
     inputRef,
+    ignoreKeys: ['?'],
     onChar: (ch) => {
       setInputValue((prev) => prev + ch);
       setSelectedSugIdx(0);
@@ -113,45 +114,43 @@ export function DailyHud({
     },
   });
 
-  // Unified keyboard shortcuts
+  // Unified keyboard shortcuts: ? Hint, Shift+Enter Reveal, ⌥C Recenter, Enter/Space Next
   useEffect(() => {
     if (completedRecord) return;
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.modal-backdrop')) return;
+      if (e.isComposing || document.querySelector('.modal-backdrop')) return;
       const inInput =
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement;
 
       if (awaitingNext) {
-        if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
-          e.preventDefault();
-          onNextQuestion();
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+            e.preventDefault();
+            onNextQuestion();
+          }
         }
         return;
+      }
+
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === '?') {
+          e.preventDefault();
+          if (hintLevel < 2) onRequestHint();
+          return;
+        }
+        if (e.key === 'Enter' && e.shiftKey) {
+          e.preventDefault();
+          onRevealOrSkip();
+          return;
+        }
       }
 
       if (e.altKey && !e.metaKey && !e.ctrlKey) {
-        if (e.code === 'KeyH' && hintLevel < 2) {
-          e.preventDefault();
-          onRequestHint();
-        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
-          e.preventDefault();
-          onRevealOrSkip();
-        } else if (e.code === 'KeyC') {
+        if (e.code === 'KeyC') {
           e.preventDefault();
           onRecenter();
-        }
-        return;
-      }
-
-      if (!isTyping && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (e.code === 'KeyH' && hintLevel < 2) {
-          e.preventDefault();
-          onRequestHint();
-        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
-          e.preventDefault();
-          onRevealOrSkip();
         }
       }
     };
@@ -160,7 +159,6 @@ export function DailyHud({
   }, [
     completedRecord,
     awaitingNext,
-    isTyping,
     hintLevel,
     onNextQuestion,
     onRequestHint,
@@ -508,21 +506,21 @@ export function DailyHud({
                     className="btn"
                     onClick={onRequestHint}
                     disabled={hintLevel >= 2}
-                    title={isTyping ? 'Show a hint (⌥H)' : 'Show a hint (H)'}
+                    title="Show a hint (?)"
                   >
                     <Lightbulb size={14} />
                     <span>Hint</span>
-                    <kbd className="kbd-hint">{isTyping ? '⌥H' : 'H'}</kbd>
+                    <kbd className="kbd-hint">?</kbd>
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost"
                     onClick={onRevealOrSkip}
-                    title={isTyping ? 'Reveal answer (⌥R)' : 'Reveal answer (R)'}
+                    title="Reveal answer (Shift+Enter)"
                   >
                     <SkipForward size={14} />
                     <span>Reveal</span>
-                    <kbd className="kbd-hint">{isTyping ? '⌥R' : 'R'}</kbd>
+                    <kbd className="kbd-hint">⇧↵</kbd>
                   </button>
                 </>
               ) : (

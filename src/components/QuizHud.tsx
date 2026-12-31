@@ -112,6 +112,7 @@ export function QuizHud({
   useTypeToFocus({
     enabled: isTypingMode && !awaitingNext,
     inputRef,
+    ignoreKeys: ['?'],
     onChar: (ch) => {
       setInputValue((prev) => prev + ch);
       setSelectedSugIdx(0);
@@ -122,44 +123,42 @@ export function QuizHud({
     },
   });
 
-  // Unified keyboard shortcuts matching Learn mode: H / ⌥H Hint, R / ⌥R Reveal, ⌥C Recenter, Enter/Space Next
+  // Unified keyboard shortcuts: ? Hint, Shift+Enter Reveal, ⌥C Recenter, Enter/Space Next
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.modal-backdrop')) return;
+      if (e.isComposing || document.querySelector('.modal-backdrop')) return;
       const inInput =
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement;
 
       if (awaitingNext) {
-        if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
-          e.preventDefault();
-          onNextQuestion();
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+            e.preventDefault();
+            onNextQuestion();
+          }
         }
         return;
+      }
+
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === '?') {
+          e.preventDefault();
+          if (hintLevel < 2) onRequestHint();
+          return;
+        }
+        if (e.key === 'Enter' && e.shiftKey) {
+          e.preventDefault();
+          onRevealOrSkip();
+          return;
+        }
       }
 
       if (e.altKey && !e.metaKey && !e.ctrlKey) {
-        if (e.code === 'KeyH' && hintLevel < 2) {
-          e.preventDefault();
-          onRequestHint();
-        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
-          e.preventDefault();
-          onRevealOrSkip();
-        } else if (e.code === 'KeyC' && isTypingMode && mode !== 'flags') {
+        if (e.code === 'KeyC' && isTypingMode && mode !== 'flags') {
           e.preventDefault();
           onRecenter();
-        }
-        return;
-      }
-
-      if (isGlobeClickMode && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (e.code === 'KeyH' && hintLevel < 2) {
-          e.preventDefault();
-          onRequestHint();
-        } else if (e.code === 'KeyR' || e.code === 'KeyS') {
-          e.preventDefault();
-          onRevealOrSkip();
         }
       }
     };
@@ -168,7 +167,6 @@ export function QuizHud({
   }, [
     awaitingNext,
     isTypingMode,
-    isGlobeClickMode,
     mode,
     hintLevel,
     onNextQuestion,
@@ -499,21 +497,21 @@ export function QuizHud({
                     className="btn"
                     onClick={onRequestHint}
                     disabled={hintLevel >= 2}
-                    title={isTypingMode ? 'Get a hint (⌥H)' : 'Get a hint (H)'}
+                    title="Get a hint (?)"
                   >
                     <Lightbulb size={15} />
                     <span>Hint</span>
-                    <kbd className="kbd-hint">{isTypingMode ? '⌥H' : 'H'}</kbd>
+                    <kbd className="kbd-hint">?</kbd>
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost"
                     onClick={onRevealOrSkip}
-                    title={isTypingMode ? 'Reveal answer (⌥R)' : 'Reveal answer (R)'}
+                    title="Reveal answer (Shift+Enter)"
                   >
                     <SkipForward size={15} />
                     <span>Reveal</span>
-                    <kbd className="kbd-hint">{isTypingMode ? '⌥R' : 'R'}</kbd>
+                    <kbd className="kbd-hint">⇧↵</kbd>
                   </button>
                 </>
               ) : (

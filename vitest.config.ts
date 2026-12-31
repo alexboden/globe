@@ -36,7 +36,7 @@ export default mergeConfig(
           test: {
             name: 'hooks',
             environment: 'happy-dom',
-            include: ['src/hooks/**/*.test.ts'],
+            include: ['src/hooks/**/*.test.ts', 'src/components/**/*.test.tsx'],
           },
         },
       ],

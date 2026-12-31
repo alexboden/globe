@@ -72,7 +72,7 @@ export function BordersHud({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.modal-backdrop')) return;
+      if (e.isComposing || document.querySelector('.modal-backdrop')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (
         e.target instanceof HTMLInputElement ||
@@ -82,25 +82,25 @@ export function BordersHud({
         return;
       }
 
-      if (isDone && (e.key === 'Enter' || e.key === ' ')) {
+      if (isDone && !e.shiftKey && (e.key === 'Enter' || e.key === ' ')) {
         e.preventDefault();
         onNextChallenge();
         return;
       }
 
       if (!isDone) {
-        if (e.code === 'KeyH') {
+        if (e.key === '?') {
           e.preventDefault();
           if (subMode === 'chain') onChainHint();
           else onNeighborsHint();
-        } else if (e.code === 'KeyR') {
+        } else if (e.key === 'Enter' && e.shiftKey) {
           e.preventDefault();
           if (subMode === 'chain') onChainReveal();
           else onNeighborsReveal();
-        } else if (e.code === 'KeyZ' && subMode === 'chain' && chainPath.length > 1) {
+        } else if (!e.shiftKey && e.code === 'KeyZ' && subMode === 'chain' && chainPath.length > 1) {
           e.preventDefault();
           onChainUndo();
-        } else if (e.code === 'KeyC') {
+        } else if (!e.shiftKey && e.code === 'KeyC') {
           e.preventDefault();
           onRecenter();
         }
@@ -231,21 +231,21 @@ export function BordersHud({
                         type="button"
                         className="btn"
                         onClick={onChainHint}
-                        title="Show next optimal bordering step (H)"
+                        title="Show next optimal bordering step (?)"
                       >
                         <Lightbulb size={14} />
                         <span>Hint</span>
-                        <kbd className="kbd-hint">H</kbd>
+                        <kbd className="kbd-hint">?</kbd>
                       </button>
                       <button
                         type="button"
                         className="btn btn-ghost"
                         onClick={onChainReveal}
-                        title="Reveal shortest border route (R)"
+                        title="Reveal shortest border route (Shift+Enter)"
                       >
                         <SkipForward size={14} />
                         <span>Reveal</span>
-                        <kbd className="kbd-hint">R</kbd>
+                        <kbd className="kbd-hint">⇧↵</kbd>
                       </button>
                     </>
                   ) : (
@@ -317,21 +317,21 @@ export function BordersHud({
                       type="button"
                       className="btn"
                       onClick={onNeighborsHint}
-                      title="Reveal one remaining neighbor (H)"
+                      title="Reveal one remaining neighbor (?)"
                     >
                       <Lightbulb size={14} />
                       <span>Hint</span>
-                      <kbd className="kbd-hint">H</kbd>
+                      <kbd className="kbd-hint">?</kbd>
                     </button>
                     <button
                       type="button"
                       className="btn btn-ghost"
                       onClick={onNeighborsReveal}
-                      title="Reveal all neighbors (R)"
+                      title="Reveal all neighbors (Shift+Enter)"
                     >
                       <SkipForward size={14} />
                       <span>Reveal</span>
-                      <kbd className="kbd-hint">R</kbd>
+                      <kbd className="kbd-hint">⇧↵</kbd>
                     </button>
                   </>
                 ) : (

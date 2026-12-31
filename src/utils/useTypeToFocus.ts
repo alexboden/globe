@@ -5,6 +5,7 @@ interface TypeToFocusOptions {
   inputRef: RefObject<HTMLInputElement | null>;
   onChar: (char: string) => void;
   onBackspace?: () => void;
+  ignoreKeys?: readonly string[];
 }
 
 /**
@@ -16,11 +17,14 @@ export function useTypeToFocus({
   inputRef,
   onChar,
   onBackspace,
+  ignoreKeys,
 }: TypeToFocusOptions): void {
   const onCharRef = useRef(onChar);
   const onBackspaceRef = useRef(onBackspace);
+  const ignoreKeysRef = useRef(ignoreKeys);
   onCharRef.current = onChar;
   onBackspaceRef.current = onBackspace;
+  ignoreKeysRef.current = ignoreKeys;
 
   useEffect(() => {
     if (!enabled) return;
@@ -50,7 +54,7 @@ export function useTypeToFocus({
         return;
       }
 
-      if (e.key.length === 1 && e.key !== ' ') {
+      if (e.key.length === 1 && e.key !== ' ' && !ignoreKeysRef.current?.includes(e.key)) {
         e.preventDefault();
         input.focus();
         onCharRef.current(e.key);
