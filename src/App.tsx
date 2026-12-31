@@ -68,6 +68,11 @@ import {
   type UserPreferences,
 } from './game/preferences';
 import {
+  UI_THEME_BY_ID,
+  ensureThemeFontsLoaded,
+  type UiThemeId,
+} from './game/themes';
+import {
   clearPersonalRecords,
   getBlitzRecordKey,
   getQuizRecordKey,
@@ -609,6 +614,19 @@ export default function App() {
   useEffect(() => {
     sfx.enabled = prefs.soundEnabled;
   }, [prefs.soundEnabled]);
+
+  // Sync UI theme fonts, color-scheme, and browser chrome theme-color
+  useEffect(() => {
+    const meta = UI_THEME_BY_ID[prefs.theme];
+    if (!meta) return;
+    ensureThemeFontsLoaded(prefs.theme);
+    document.documentElement.style.colorScheme = meta.mode;
+    document.documentElement.style.background = meta.metaColor;
+    const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.content = meta.metaColor;
+    }
+  }, [prefs.theme]);
 
   // Persist Quiz Personal Record when a standard/list round completes
   useEffect(() => {
@@ -2692,13 +2710,15 @@ export default function App() {
     [learnSummaryMap],
   );
 
-  const handleToggleTheme = useCallback(() => {
-    const next = prefs.theme === 'oceanic' ? 'midnight' : 'oceanic';
-    updatePref('theme', next);
-    showSettingToast(
-      next === 'midnight' ? 'Switched to Midnight Globe' : 'Switched to Oceanic Atlas',
-    );
-  }, [prefs.theme, updatePref, showSettingToast]);
+  const handleSelectTheme = useCallback(
+    (next: UiThemeId) => {
+      if (next === prefs.theme) return;
+      updatePref('theme', next);
+      const meta = UI_THEME_BY_ID[next];
+      showSettingToast(`Theme: ${meta.name}`);
+    },
+    [prefs.theme, updatePref, showSettingToast],
+  );
 
   const handleToggleSound = useCallback(() => {
     const next = !prefs.soundEnabled;
@@ -2725,6 +2745,7 @@ export default function App() {
   return (
     <main
       className={`app-shell theme-${prefs.theme}${prefs.colorblindMode ? ' colorblind-mode' : ''}`}
+      data-ui-theme={prefs.theme}
     >
       {/* Full-viewport Interactive 3D Globe */}
       <GlobeCanvas
@@ -2759,15 +2780,9 @@ export default function App() {
             setListsModalDraft(null);
             setListsModalOpen(true);
           }}
-          recordsCount={totalSavedRecordsCount}
-          onOpenRecordsModal={() => setRecordsModalOpen(true)}
           onOpenSettingsModal={() => setSettingsModalOpen(true)}
           srsDueCount={globalSrsDueCount}
           dailyCompletedToday={daily.dailyCompletedToday}
-          theme={prefs.theme}
-          onToggleTheme={handleToggleTheme}
-          soundEnabled={prefs.soundEnabled}
-          onToggleSound={handleToggleSound}
         />
 
         {/* Quiz Modes: Pinpoint, Identify, Capitals, Flags */}
@@ -3215,29 +3230,6 @@ export default function App() {
             const preset = getCameraForSelection(poolSelection, customLists);
             globeRef.current?.flyTo(preset.lon, preset.lat, preset.distance, 700);
           }}
-          showMicrostateDots={prefs.showMicrostateDots}
-          onToggleMicrostateDots={() => {
-            const next = !prefs.showMicrostateDots;
-            updatePref('showMicrostateDots', next);
-            showSettingToast(
-              next ? 'Showing microstate locator rings' : 'Hiding microstate locator rings',
-            );
-          }}
-          showWaterLabels={prefs.showWaterLabels}
-          onToggleWaterLabels={() => {
-            const next = !prefs.showWaterLabels;
-            updatePref('showWaterLabels', next);
-            showSettingToast(
-              next ? 'Showing bodies of water labels' : 'Hiding bodies of water labels',
-            );
-          }}
-          showLabelsToggle={mode === 'explore'}
-          labelsEnabled={prefs.exploreLabelsEnabled}
-          onToggleLabels={() => {
-            const next = !prefs.exploreLabelsEnabled;
-            updatePref('exploreLabelsEnabled', next);
-            showSettingToast(next ? 'Showing country labels' : 'Hiding country labels');
-          }}
         />
 
         {/* Global transient setting confirmation pill */}
@@ -3291,12 +3283,12 @@ export default function App() {
           </Suspense>
         )}
 
-        {/* Settings, Accessibility & Backup Modal */}
+        {/* Unified Settings, Themes, Tools & Backup Modal */}
         {settingsModalOpen && (
           <Suspense fallback={null}>
             <BackupModal
               theme={prefs.theme}
-              onToggleTheme={handleToggleTheme}
+              onSelectTheme={handleSelectTheme}
               soundEnabled={prefs.soundEnabled}
               onToggleSound={handleToggleSound}
               colorblindMode={prefs.colorblindMode}
@@ -3323,6 +3315,36 @@ export default function App() {
                   next ? 'Showing capital city pins on globe' : 'Hiding capital city pins',
                 );
               }}
+              showWaterLabels={prefs.showWaterLabels}
+              onToggleWaterLabels={() => {
+                const next = !prefs.showWaterLabels;
+                updatePref('showWaterLabels', next);
+                showSettingToast(
+                  next ? 'Showing ocean & sea labels' : 'Hiding ocean & sea labels',
+                );
+              }}
+              showMicrostateDots={prefs.showMicrostateDots}
+              onToggleMicrostateDots={() => {
+                const next = !prefs.showMicrostateDots;
+                updatePref('showMicrostateDots', next);
+                showSettingToast(
+                  next ? 'Showing microstate locator rings' : 'Hiding microstate locator rings',
+                );
+              }}
+              exploreLabelsEnabled={prefs.exploreLabelsEnabled}
+              onToggleExploreLabels={() => {
+                const next = !prefs.exploreLabelsEnabled;
+                updatePref('exploreLabelsEnabled', next);
+                showSettingToast(next ? 'Showing country labels' : 'Hiding country labels');
+              }}
+              customListsCount={customLists.length}
+              usingCustomList={isCustomListSelection(poolSelection)}
+              recordsCount={totalSavedRecordsCount}
+              onOpenListsModal={() => {
+                setListsModalDraft(null);
+                setListsModalOpen(true);
+              }}
+              onOpenRecordsModal={() => setRecordsModalOpen(true)}
               onImportSuccess={handleImportBackup}
               onClose={() => setSettingsModalOpen(false)}
             />

@@ -15,12 +15,7 @@ import {
   Landmark,
   ListChecks,
   MapPin,
-  Moon,
   Settings2,
-  Sun,
-  Trophy,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { CONTINENTS, COUNTRIES } from '../data/countries';
 import type { CustomList } from '../game/customLists';
@@ -31,7 +26,6 @@ import {
   type PoolSelection,
   type RegionFilter,
 } from '../game/types';
-import type { GlobeTheme } from '../globe/GlobeEngine';
 import { COUNTRIES_BY_CONTINENT } from '../utils/countryGroups';
 
 interface TopBarProps {
@@ -41,15 +35,9 @@ interface TopBarProps {
   onSelectionChange: (selection: PoolSelection) => void;
   customLists: CustomList[];
   onOpenListsModal: () => void;
-  recordsCount: number;
-  onOpenRecordsModal: () => void;
   onOpenSettingsModal: () => void;
   srsDueCount?: number;
   dailyCompletedToday?: boolean;
-  theme: GlobeTheme;
-  onToggleTheme: () => void;
-  soundEnabled: boolean;
-  onToggleSound: () => void;
 }
 
 const MODE_ITEMS: {
@@ -92,15 +80,9 @@ export function TopBar({
   onSelectionChange,
   customLists,
   onOpenListsModal,
-  recordsCount,
-  onOpenRecordsModal,
   onOpenSettingsModal,
   srsDueCount = 0,
   dailyCompletedToday = false,
-  theme,
-  onToggleTheme,
-  soundEnabled,
-  onToggleSound,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'mode' | 'region' | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
@@ -272,7 +254,7 @@ export function TopBar({
       </nav>
 
       <div className="utility-group hud-interactive">
-        {/* Custom Dark-Glass Region & Practice List Switcher */}
+        {/* Region & Practice List Switcher */}
         <div ref={regionSwitcherRef} className="region-switcher">
           <button
             ref={regionTriggerRef}
@@ -424,68 +406,16 @@ export function TopBar({
           )}
         </div>
 
+        {/* Unified Settings Button (UI themes, lists, records, map overlays, audio & backup) */}
         <button
           type="button"
-          className={`lists-trigger-btn glass-panel ${usingCustomList ? 'active' : ''}`}
-          onClick={onOpenListsModal}
-          title="Create or manage custom practice lists"
-          aria-label={
-            customLists.length > 0
-              ? `Practice lists (${customLists.length})`
-              : 'Practice lists'
-          }
-        >
-          <BookmarkPlus size={15} />
-          <span>Lists</span>
-          {customLists.length > 0 && (
-            <span className="lists-count-badge">{customLists.length}</span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          className={`icon-btn glass-panel ${recordsCount > 0 ? 'has-records' : ''}`}
-          onClick={onOpenRecordsModal}
-          title="View personal records"
-          aria-label="View personal records"
-        >
-          <Trophy size={16} />
-        </button>
-
-        <button
-          type="button"
-          className="icon-btn glass-panel"
+          className="settings-trigger-btn glass-panel"
           onClick={onOpenSettingsModal}
-          title="Settings, accessibility & data backup"
-          aria-label="Open settings and backup"
+          title="Settings — UI themes, map overlays, practice lists, records & backup"
+          aria-label="Open settings"
         >
-          <Settings2 size={16} />
-        </button>
-
-        <button
-          type="button"
-          className="icon-btn glass-panel desktop-only-topbar-btn"
-          onClick={onToggleTheme}
-          title={theme === 'oceanic' ? 'Switch to Midnight Globe' : 'Switch to Oceanic Atlas'}
-          aria-label={
-            theme === 'oceanic'
-              ? 'Switch to Midnight Globe theme'
-              : 'Switch to Oceanic Atlas theme'
-          }
-          aria-pressed={theme === 'midnight'}
-        >
-          {theme === 'oceanic' ? <Moon size={16} /> : <Sun size={16} />}
-        </button>
-
-        <button
-          type="button"
-          className="icon-btn glass-panel desktop-only-topbar-btn"
-          onClick={onToggleSound}
-          title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-          aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-          aria-pressed={soundEnabled}
-        >
-          {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+          <Settings2 size={15} className="settings-trigger-icon" aria-hidden="true" />
+          <span className="settings-trigger-label">Settings</span>
         </button>
       </div>
     </header>

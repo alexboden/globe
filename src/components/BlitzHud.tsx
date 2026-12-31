@@ -225,7 +225,7 @@ export function BlitzHud({
                 onClick={onToggleAutoPan}
                 title="Automatically rotate globe to each country you name"
                 style={{
-                  borderColor: autoPan ? 'rgba(245, 166, 35, 0.45)' : undefined,
+                  borderColor: autoPan ? 'var(--accent-gold-border)' : undefined,
                   color: autoPan ? 'var(--text-gold-soft)' : undefined,
                 }}
               >

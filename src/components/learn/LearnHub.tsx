@@ -353,7 +353,7 @@ export function LearnHub({
             <strong>{poolStats.learningCount}</strong> Learning
           </span>
           <span className="mleg-item">
-            <span className="legend-dot" style={{ background: 'rgba(186, 214, 242, 0.35)' }} />
+            <span className="legend-dot" style={{ background: 'var(--dot-inactive)' }} />
             <strong>{poolStats.newCount}</strong> New
           </span>
         </div>

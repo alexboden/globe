@@ -1,4 +1,4 @@
-import type { GlobeTheme } from '../globe/GlobeEngine';
+import { isValidUiTheme, type UiThemeId } from './themes';
 import type {
   DrillFilter,
   LearnBatchSize,
@@ -17,7 +17,7 @@ import type {
 export const PREFERENCES_STORAGE_KEY = 'meridian_preferences_v1';
 
 export interface UserPreferences {
-  theme: GlobeTheme;
+  theme: UiThemeId;
   colorblindMode: boolean;
   soundEnabled: boolean;
   showMicrostateDots: boolean;
@@ -74,7 +74,7 @@ export function sanitizePreferences(raw: unknown): UserPreferences {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_PREFERENCES };
   const p = raw as Partial<UserPreferences>;
   return {
-    theme: isOneOf(p.theme, ['oceanic', 'midnight'] as const) ? p.theme : DEFAULT_PREFERENCES.theme,
+    theme: isValidUiTheme(p.theme) ? p.theme : DEFAULT_PREFERENCES.theme,
     colorblindMode:
       typeof p.colorblindMode === 'boolean' ? p.colorblindMode : DEFAULT_PREFERENCES.colorblindMode,
     soundEnabled:

@@ -4,6 +4,7 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { COUNTRY_BY_ID } from '../data/countries';
 import { WATER_BODY_LABELS, type WaterBodyTier } from '../data/waterBodies';
+import type { UiThemeId } from '../game/themes';
 import { getWorldGeoDataset, pickGlobeFeature, type GlobeFeature, type WorldGeoDataset } from './geoData';
 import {
   BORDER_RADIUS,
@@ -22,7 +23,7 @@ import {
   type VertexRange,
 } from './sphericalMesh';
 
-export type GlobeTheme = 'oceanic' | 'midnight';
+export type GlobeTheme = UiThemeId;
 
 export interface CapitalPinData {
   key: string;
@@ -50,6 +51,7 @@ export type CountryState =
 
 export interface GlobeThemePalette {
   bg: string;
+  isLight: boolean;
   oceanDeep: number;
   oceanRim: number;
   atmosphere: number;
@@ -77,11 +79,20 @@ export interface GlobeThemePalette {
   highlightSelected: number;
   microRing: number;
   microRingTarget: number;
+  labelFill: string;
+  labelTerritoryFill: string;
+  labelHighlightFill: string;
+  labelCapitalFill: string;
+  labelStroke: string;
+  waterOceanFill: string;
+  waterSeaFill: string;
+  waterStroke: string;
 }
 
 const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
   oceanic: {
     bg: '#07111e',
+    isLight: false,
     oceanDeep: 0x0f2d4a,
     oceanRim: 0x1d527d,
     atmosphere: 0x5ab0ff,
@@ -90,7 +101,6 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     graticuleOpacity: 0.11,
     graticuleMajor: 0x9cd0ff,
     graticuleMajorOpacity: 0.22,
-    // Subtle multi-tone warm cartographic parchment shades for instant border readability
     landBase: [0xdfd8c8, 0xd7d0bf, 0xe5dfd0, 0xd2cab9, 0xdcd5c5],
     territory: 0xaab4bd,
     dimmed: 0x6f7e8c,
@@ -110,9 +120,18 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     highlightSelected: 0x93d5ff,
     microRing: 0x263748,
     microRingTarget: 0xffd54f,
+    labelFill: '#f8fafc',
+    labelTerritoryFill: '#bae6fd',
+    labelHighlightFill: '#fde047',
+    labelCapitalFill: '#e2e8f0',
+    labelStroke: 'rgba(5, 13, 24, 0.88)',
+    waterOceanFill: '#9fd4f8',
+    waterSeaFill: '#b5dffb',
+    waterStroke: 'rgba(9, 28, 50, 0.72)',
   },
   midnight: {
     bg: '#040812',
+    isLight: false,
     oceanDeep: 0x091628,
     oceanRim: 0x143356,
     atmosphere: 0x38bdf8,
@@ -140,6 +159,326 @@ const PALETTES: Record<GlobeTheme, GlobeThemePalette> = {
     highlightSelected: 0x7dd3fc,
     microRing: 0x8cb4d6,
     microRingTarget: 0xfde047,
+    labelFill: '#e6eff8',
+    labelTerritoryFill: '#bae6fd',
+    labelHighlightFill: '#fde047',
+    labelCapitalFill: '#cbd5e1',
+    labelStroke: 'rgba(4, 10, 22, 0.88)',
+    waterOceanFill: '#7cc4f5',
+    waterSeaFill: '#93c5fd',
+    waterStroke: 'rgba(4, 10, 22, 0.8)',
+  },
+  orbital: {
+    bg: '#050a11',
+    isLight: false,
+    oceanDeep: 0x05111d,
+    oceanRim: 0x0b2438,
+    atmosphere: 0x22d3ee,
+    atmosphereOpacity: 0.45,
+    graticule: 0x22d3ee,
+    graticuleOpacity: 0.14,
+    graticuleMajor: 0x67e8f9,
+    graticuleMajorOpacity: 0.28,
+    landBase: [0x112b3d, 0x0e2433, 0x153347, 0x0c202e, 0x132f42],
+    territory: 0x0c1e2b,
+    dimmed: 0x091620,
+    hover: 0x1e4e68,
+    target: 0x22d3ee,
+    correct: 0x34d399,
+    correct2: 0xfacc15,
+    correct3: 0xf97316,
+    familiar: 0x38bdf8,
+    missed: 0xfb7185,
+    wrong: 0xf43f5e,
+    selected: 0x67e8f9,
+    borderInternal: 0x22d3ee,
+    borderCoast: 0x0ea5c6,
+    highlightHover: 0xffffff,
+    highlightTarget: 0xe0faff,
+    highlightSelected: 0xa5f3fc,
+    microRing: 0x22d3ee,
+    microRingTarget: 0xffffff,
+    labelFill: '#e6f6ff',
+    labelTerritoryFill: '#67e8f9',
+    labelHighlightFill: '#ffffff',
+    labelCapitalFill: '#a5f3fc',
+    labelStroke: 'rgba(2, 8, 16, 0.92)',
+    waterOceanFill: '#67e8f9',
+    waterSeaFill: '#a5f3fc',
+    waterStroke: 'rgba(3, 11, 20, 0.85)',
+  },
+  obsidian: {
+    bg: '#0b0b0e',
+    isLight: false,
+    oceanDeep: 0x0d0d11,
+    oceanRim: 0x1a1b22,
+    atmosphere: 0xd4af68,
+    atmosphereOpacity: 0.28,
+    graticule: 0xd4af68,
+    graticuleOpacity: 0.08,
+    graticuleMajor: 0xead098,
+    graticuleMajorOpacity: 0.16,
+    landBase: [0x2b2a2f, 0x252429, 0x313036, 0x222126, 0x2e2d33],
+    territory: 0x1d1c21,
+    dimmed: 0x17161a,
+    hover: 0x454038,
+    target: 0xd4af68,
+    correct: 0x48b888,
+    correct2: 0xd9a84e,
+    correct3: 0xd97d4e,
+    familiar: 0x6ba3be,
+    missed: 0xd96b6b,
+    wrong: 0xe05d5d,
+    selected: 0xead098,
+    borderInternal: 0x8f7748,
+    borderCoast: 0x6e5c38,
+    highlightHover: 0xfff3d1,
+    highlightTarget: 0xfff3d1,
+    highlightSelected: 0xead098,
+    microRing: 0xa68b56,
+    microRingTarget: 0xfff3d1,
+    labelFill: '#f3efe6',
+    labelTerritoryFill: '#d4c6a9',
+    labelHighlightFill: '#fff3d1',
+    labelCapitalFill: '#d6d2c9',
+    labelStroke: 'rgba(8, 8, 10, 0.9)',
+    waterOceanFill: '#b5a37e',
+    waterSeaFill: '#c9b896',
+    waterStroke: 'rgba(8, 8, 10, 0.85)',
+  },
+  topo: {
+    bg: '#0e1613',
+    isLight: false,
+    oceanDeep: 0x102421,
+    oceanRim: 0x1c3a35,
+    atmosphere: 0x4ade80,
+    atmosphereOpacity: 0.26,
+    graticule: 0x86efac,
+    graticuleOpacity: 0.09,
+    graticuleMajor: 0x86efac,
+    graticuleMajorOpacity: 0.18,
+    landBase: [0x344a3f, 0x2d4237, 0x3b5347, 0x293c32, 0x374f43],
+    territory: 0x23332b,
+    dimmed: 0x1c2822,
+    hover: 0x4c6b5b,
+    target: 0xf59e0b,
+    correct: 0x4ade80,
+    correct2: 0xfacc15,
+    correct3: 0xfb923c,
+    familiar: 0x2dd4bf,
+    missed: 0xf87171,
+    wrong: 0xef4444,
+    selected: 0x86efac,
+    borderInternal: 0x8cb59b,
+    borderCoast: 0x628a72,
+    highlightHover: 0xedf3ee,
+    highlightTarget: 0xfef08a,
+    highlightSelected: 0xbbf7d0,
+    microRing: 0x8cb59b,
+    microRingTarget: 0xfef08a,
+    labelFill: '#edf3ee',
+    labelTerritoryFill: '#a7f3d0',
+    labelHighlightFill: '#fef08a',
+    labelCapitalFill: '#c8d9ce',
+    labelStroke: 'rgba(8, 16, 12, 0.9)',
+    waterOceanFill: '#7bc4b5',
+    waterSeaFill: '#99d6c9',
+    waterStroke: 'rgba(8, 22, 19, 0.82)',
+  },
+  nord: {
+    bg: '#242933',
+    isLight: false,
+    oceanDeep: 0x2e3e52,
+    oceanRim: 0x435b75,
+    atmosphere: 0x88c0d0,
+    atmosphereOpacity: 0.34,
+    graticule: 0x88c0d0,
+    graticuleOpacity: 0.11,
+    graticuleMajor: 0x8fbcbb,
+    graticuleMajorOpacity: 0.22,
+    landBase: [0x4c566a, 0x434c5e, 0x545f75, 0x3f4859, 0x4f5a70],
+    territory: 0x3b4252,
+    dimmed: 0x323846,
+    hover: 0x687691,
+    target: 0xebcb8b,
+    correct: 0xa3be8c,
+    correct2: 0xebcb8b,
+    correct3: 0xd08770,
+    familiar: 0x88c0d0,
+    missed: 0xbf616a,
+    wrong: 0xc95a65,
+    selected: 0x81a1c1,
+    borderInternal: 0x88c0d0,
+    borderCoast: 0x688ba6,
+    highlightHover: 0xeceff4,
+    highlightTarget: 0xf7e3b5,
+    highlightSelected: 0xb7dce6,
+    microRing: 0x88c0d0,
+    microRingTarget: 0xebcb8b,
+    labelFill: '#eceff4',
+    labelTerritoryFill: '#88c0d0',
+    labelHighlightFill: '#ebcb8b',
+    labelCapitalFill: '#d8dee9',
+    labelStroke: 'rgba(28, 33, 43, 0.88)',
+    waterOceanFill: '#a5d4e3',
+    waterSeaFill: '#bce0eb',
+    waterStroke: 'rgba(30, 42, 56, 0.78)',
+  },
+  brass: {
+    bg: '#efe6d5',
+    isLight: true,
+    oceanDeep: 0x7d9db0,
+    oceanRim: 0xa8c2d1,
+    atmosphere: 0xa8762c,
+    atmosphereOpacity: 0.2,
+    graticule: 0x5d7686,
+    graticuleOpacity: 0.2,
+    graticuleMajor: 0x496170,
+    graticuleMajorOpacity: 0.34,
+    landBase: [0xefe5cf, 0xe5d8bc, 0xf4ecda, 0xe0d1b2, 0xebdfc5],
+    territory: 0xd6cab3,
+    dimmed: 0xc7bba4,
+    hover: 0xf7e0ab,
+    target: 0xc98524,
+    correct: 0x2a7f68,
+    correct2: 0xc89923,
+    correct3: 0xc9652b,
+    familiar: 0x3f7e8c,
+    missed: 0xb33b2e,
+    wrong: 0xc43c2d,
+    selected: 0x336f8a,
+    borderInternal: 0x6b5945,
+    borderCoast: 0x4d3f30,
+    highlightHover: 0x3a2812,
+    highlightTarget: 0x5e3b09,
+    highlightSelected: 0x1c4559,
+    microRing: 0x5e4a35,
+    microRingTarget: 0x7a4806,
+    labelFill: '#231d17',
+    labelTerritoryFill: '#4f4030',
+    labelHighlightFill: '#7a4806',
+    labelCapitalFill: '#4a3d30',
+    labelStroke: 'rgba(251, 247, 239, 0.92)',
+    waterOceanFill: '#2b4757',
+    waterSeaFill: '#335366',
+    waterStroke: 'rgba(232, 241, 246, 0.72)',
+  },
+  swiss: {
+    bg: '#edf0f4',
+    isLight: true,
+    oceanDeep: 0x99bddb,
+    oceanRim: 0xc3dcf0,
+    atmosphere: 0x2563eb,
+    atmosphereOpacity: 0.14,
+    graticule: 0x5a7fa6,
+    graticuleOpacity: 0.18,
+    graticuleMajor: 0x42668c,
+    graticuleMajorOpacity: 0.3,
+    landBase: [0xf2f1ec, 0xe7e5de, 0xf7f6f2, 0xe2e0d8, 0xedece6],
+    territory: 0xd8dce0,
+    dimmed: 0xc6ccd2,
+    hover: 0xfde2dd,
+    target: 0xe63926,
+    correct: 0x14855d,
+    correct2: 0xd99b0e,
+    correct3: 0xde6522,
+    familiar: 0x1d5bbf,
+    missed: 0xd92626,
+    wrong: 0xe63926,
+    selected: 0x1d5bbf,
+    borderInternal: 0x73808c,
+    borderCoast: 0x4f5c69,
+    highlightHover: 0x111315,
+    highlightTarget: 0x8c170b,
+    highlightSelected: 0x113a7a,
+    microRing: 0x4f5c69,
+    microRingTarget: 0xb81d0f,
+    labelFill: '#111315',
+    labelTerritoryFill: '#475569',
+    labelHighlightFill: '#b81d0f',
+    labelCapitalFill: '#374151',
+    labelStroke: 'rgba(255, 255, 255, 0.94)',
+    waterOceanFill: '#244b73',
+    waterSeaFill: '#2c5987',
+    waterStroke: 'rgba(235, 245, 255, 0.78)',
+  },
+  botanical: {
+    bg: '#dde4da',
+    isLight: true,
+    oceanDeep: 0x82a195,
+    oceanRim: 0xb0c9bf,
+    atmosphere: 0x447256,
+    atmosphereOpacity: 0.16,
+    graticule: 0x4f6d62,
+    graticuleOpacity: 0.18,
+    graticuleMajor: 0x3b574d,
+    graticuleMajorOpacity: 0.3,
+    landBase: [0xefe8d8, 0xe6dcc8, 0xf4efe2, 0xe0d5be, 0xebe3d0],
+    territory: 0xd4d4c8,
+    dimmed: 0xc2c7bd,
+    hover: 0xf7dccf,
+    target: 0xc75c3a,
+    correct: 0x447256,
+    correct2: 0xc49529,
+    correct3: 0xc76734,
+    familiar: 0x4b7f7d,
+    missed: 0xb84339,
+    wrong: 0xc44e43,
+    selected: 0x3d736f,
+    borderInternal: 0x5d6e60,
+    borderCoast: 0x425245,
+    highlightHover: 0x1f2b24,
+    highlightTarget: 0x7a2c14,
+    highlightSelected: 0x1e473f,
+    microRing: 0x4e5e51,
+    microRingTarget: 0x8a3115,
+    labelFill: '#1f2b24',
+    labelTerritoryFill: '#4a5c50',
+    labelHighlightFill: '#8a3115',
+    labelCapitalFill: '#44544a',
+    labelStroke: 'rgba(251, 248, 242, 0.92)',
+    waterOceanFill: '#22453b',
+    waterSeaFill: '#2c5449',
+    waterStroke: 'rgba(232, 244, 239, 0.72)',
+  },
+  frost: {
+    bg: '#ccdbe9',
+    isLight: true,
+    oceanDeep: 0x3578c9,
+    oceanRim: 0x6ab0ed,
+    atmosphere: 0x38bdf8,
+    atmosphereOpacity: 0.22,
+    graticule: 0xdbeeff,
+    graticuleOpacity: 0.2,
+    graticuleMajor: 0xffffff,
+    graticuleMajorOpacity: 0.32,
+    landBase: [0xeef2f5, 0xe2e9ef, 0xf5f8fa, 0xdbe3ea, 0xe8eef3],
+    territory: 0xcfd9e3,
+    dimmed: 0xb8c6d4,
+    hover: 0xdbeafe,
+    target: 0x007aff,
+    correct: 0x10b981,
+    correct2: 0xd99b0e,
+    correct3: 0xe66f22,
+    familiar: 0x0ea5e9,
+    missed: 0xe11d48,
+    wrong: 0xf43f5e,
+    selected: 0x007aff,
+    borderInternal: 0x6483a3,
+    borderCoast: 0x47688a,
+    highlightHover: 0x0f172a,
+    highlightTarget: 0x004499,
+    highlightSelected: 0x004499,
+    microRing: 0x47688a,
+    microRingTarget: 0x0052b3,
+    labelFill: '#0f172a',
+    labelTerritoryFill: '#334155',
+    labelHighlightFill: '#0052b3',
+    labelCapitalFill: '#334155',
+    labelStroke: 'rgba(255, 255, 255, 0.94)',
+    waterOceanFill: '#e8f4ff',
+    waterSeaFill: '#f0f8ff',
+    waterStroke: 'rgba(22, 65, 118, 0.72)',
   },
 };
 
@@ -353,6 +692,7 @@ export class GlobeEngine {
 
   // Meshes & materials
   private starTexture: THREE.CanvasTexture | null = null;
+  private starPoints: THREE.Points | null = null;
   private oceanMesh!: THREE.Mesh;
   private oceanMaterial!: THREE.ShaderMaterial;
   private atmosphereMaterial!: THREE.ShaderMaterial;
@@ -679,7 +1019,9 @@ export class GlobeEngine {
     });
     const stars = new THREE.Points(geo, mat);
     stars.renderOrder = RENDER_ORDER.STARS;
+    stars.visible = !this.getPalette().isLight;
     freezeStaticMatrix(stars);
+    this.starPoints = stars;
     this.scene.add(stars);
   }
 
@@ -773,7 +1115,7 @@ export class GlobeEngine {
         }
       `,
       side: THREE.BackSide,
-      blending: THREE.AdditiveBlending,
+      blending: pal.isLight ? THREE.NormalBlending : THREE.AdditiveBlending,
       transparent: true,
       depthWrite: false,
     });
@@ -922,6 +1264,14 @@ export class GlobeEngine {
     this.oceanMaterial.uniforms.uRimColor.value.setHex(pal.oceanRim);
     this.atmosphereMaterial.uniforms.uColor.value.setHex(pal.atmosphere);
     this.atmosphereMaterial.uniforms.uOpacity.value = pal.atmosphereOpacity;
+    const nextBlending = pal.isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+    if (this.atmosphereMaterial.blending !== nextBlending) {
+      this.atmosphereMaterial.blending = nextBlending;
+      this.atmosphereMaterial.needsUpdate = true;
+    }
+    if (this.starPoints) {
+      this.starPoints.visible = !pal.isLight;
+    }
     this.graticuleRegularMat.color.setHex(pal.graticule);
     this.graticuleRegularMat.opacity = pal.graticuleOpacity;
     this.graticuleMajorMat.color.setHex(pal.graticuleMajor);
@@ -1341,21 +1691,20 @@ export class GlobeEngine {
       }
       placed.push([x0, y0, x1, y1]);
 
+      const pal = this.getPalette();
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
       ctx.lineWidth = isHighlighted ? 4.2 : 3.2;
-      ctx.strokeStyle = 'rgba(5, 13, 24, 0.88)';
+      ctx.strokeStyle = pal.labelStroke;
 
       const fill = isHighlighted
-        ? '#fde047'
+        ? pal.labelHighlightFill
         : item.isTerritory
-          ? '#bae6fd'
-          : this.theme === 'oceanic'
-            ? '#f8fafc'
-            : '#e6eff8';
+          ? pal.labelTerritoryFill
+          : pal.labelFill;
 
       ctx.strokeText(displayText, sx, sy);
       ctx.fillStyle = fill;
@@ -1365,7 +1714,7 @@ export class GlobeEngine {
         ctx.font = '500 10.5px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
         ctx.lineWidth = 3;
         ctx.strokeText(item.capital, sx, sy + size + 2);
-        ctx.fillStyle = '#e2e8f0';
+        ctx.fillStyle = pal.labelCapitalFill;
         ctx.fillText(item.capital, sx, sy + size + 2);
       }
       ctx.restore();
@@ -1460,21 +1809,14 @@ export class GlobeEngine {
         }
         placed.push([x0, y0, x1, y1]);
 
+        const waterPal = this.getPalette();
         ctx.globalAlpha = alpha;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.lineJoin = 'round';
         ctx.lineWidth = isOcean ? 2.6 : 2.4;
-        ctx.strokeStyle =
-          this.theme === 'oceanic' ? 'rgba(9, 28, 50, 0.72)' : 'rgba(4, 10, 22, 0.8)';
-        ctx.fillStyle =
-          this.theme === 'oceanic'
-            ? isOcean
-              ? '#9fd4f8'
-              : '#b5dffb'
-            : isOcean
-              ? '#7cc4f5'
-              : '#93c5fd';
+        ctx.strokeStyle = waterPal.waterStroke;
+        ctx.fillStyle = isOcean ? waterPal.waterOceanFill : waterPal.waterSeaFill;
 
         const startY = sy - ((item.lines.length - 1) * lineHeight) * 0.5;
         for (let li = 0; li < item.lines.length; li++) {
