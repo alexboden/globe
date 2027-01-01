@@ -9,6 +9,7 @@ import {
   RotateCcw,
   SkipForward,
   Undo2,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -51,6 +52,8 @@ interface BordersHudProps {
   onSubmitCountry: (value: string) => boolean;
   onRecenter: () => void;
   onNextChallenge: () => void;
+  typingAutocomplete?: boolean;
+  onTypingAutocompleteChange?: (enabled: boolean) => void;
   onNotifySetting?: (message: string) => void;
 }
 
@@ -79,14 +82,29 @@ export function BordersHud({
   onSubmitCountry,
   onRecenter,
   onNextChallenge,
+  typingAutocomplete,
+  onTypingAutocompleteChange,
   onNotifySetting,
 }: BordersHudProps) {
   const [inputValue, setInputValue] = useState('');
   const [shake, setShake] = useState(false);
-  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [localShowSuggestions, setLocalShowSuggestions] = useState(() => isCoarsePointer());
   const [selectedSugIdx, setSelectedSugIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const shakeTimerRef = useRef<number | null>(null);
+
+  const showSuggestions = typingAutocomplete ?? localShowSuggestions;
+  const toggleSuggestions = () => {
+    const next = !showSuggestions;
+    if (onTypingAutocompleteChange) {
+      onTypingAutocompleteChange(next);
+    } else {
+      setLocalShowSuggestions(next);
+      onNotifySetting?.(
+        next ? 'Autocomplete suggestions enabled' : 'Autocomplete suggestions disabled',
+      );
+    }
+  };
 
   const hasChallenge =
     subMode === 'chain' ? chainChallenge !== null : neighborsTarget !== null;
@@ -209,7 +227,7 @@ export function BordersHud({
   const suggestions = useMemo(() => {
     if (!showSuggestions || !hasChallenge || isDone) return [];
     const norm = normalizeGeoText(inputValue);
-    if (norm.length < 1) return [];
+    if (norm.length < 2) return [];
     const prefixMatches: { label: string; sub: string }[] = [];
     const substringMatches: { label: string; sub: string }[] = [];
     const seen = new Set<string>();
@@ -248,7 +266,9 @@ export function BordersHud({
         shakeTimerRef.current = null;
         setShake(false);
       }, 340);
-      inputRef.current?.select();
+      if (!isCoarsePointer()) {
+        inputRef.current?.select();
+      }
     }
   };
 
@@ -579,12 +599,27 @@ export function BordersHud({
               type="text"
               className="geo-input"
               value={inputValue}
-              disabled={isDone}
+              readOnly={isDone}
               onChange={(e) => {
+                if (isDone) return;
                 setInputValue(e.target.value);
                 setSelectedSugIdx(0);
               }}
               onKeyDown={(e) => {
+                if (isDone) {
+                  if (
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.shiftKey &&
+                    (e.key === 'Enter' || e.key === ' ')
+                  ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onNextChallenge();
+                  }
+                  return;
+                }
                 if (suggestions.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -610,8 +645,26 @@ export function BordersHud({
                     : `Type a country bordering ${neighborsTarget?.name ?? ''}…`
               }
               autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              enterKeyHint={isDone ? 'next' : 'go'}
               spellCheck={false}
             />
+
+            {inputValue.length > 0 && !isDone && (
+              <button
+                type="button"
+                className="btn btn-ghost input-clear-btn"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setInputValue('');
+                  setSelectedSugIdx(0);
+                }}
+                aria-label="Clear input"
+              >
+                <X size={14} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -620,24 +673,27 @@ export function BordersHud({
               style={{
                 color: showSuggestions ? 'var(--accent-gold)' : 'var(--text-muted)',
               }}
-              onClick={() => {
-                const next = !showSuggestions;
-                setShowSuggestions(next);
-                onNotifySetting?.(
-                  next ? 'Autocomplete suggestions enabled' : 'Autocomplete suggestions disabled',
-                );
-              }}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={toggleSuggestions}
               title="Toggle autocomplete suggestions"
             >
               Auto {showSuggestions ? 'ON' : 'OFF'}
             </button>
 
             {isDone ? (
-              <button type="button" className="btn btn-primary" onClick={onNextChallenge}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                onPointerDown={(e) => e.preventDefault()}
+              >
                 Next <ArrowRight size={15} />
               </button>
             ) : (
-              <button type="submit" className="btn btn-primary">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                onPointerDown={(e) => e.preventDefault()}
+              >
                 Check
               </button>
             )}

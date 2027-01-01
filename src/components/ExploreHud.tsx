@@ -233,12 +233,16 @@ export function ExploreHud({
             aria-label="Search countries, territories, or capitals"
             placeholder="Search any country, territory, or capital…"
             autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            enterKeyHint="search"
+            spellCheck={false}
           />
           {query && (
             <button
               type="button"
-              className="btn btn-ghost"
-              style={{ padding: 5 }}
+              className="btn btn-ghost input-clear-btn"
+              onPointerDown={(e) => e.preventDefault()}
               onClick={() => {
                 setQuery('');
                 setSelectedIdx(0);

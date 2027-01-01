@@ -70,6 +70,7 @@ function makeGlobeMock(): {
     resetView: vi.fn(),
     flashWrongCountry: vi.fn(),
     showDistanceArc: vi.fn(),
+    setViewportInsets: vi.fn(),
   };
   return { ref: { current: api }, api };
 }

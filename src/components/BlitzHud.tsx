@@ -452,7 +452,9 @@ export function BlitzHud({
               } else {
                 setShake(true);
                 setTimeout(() => setShake(false), 320);
-                inputRef.current?.select();
+                if (!isCoarsePointer()) {
+                  inputRef.current?.select();
+                }
               }
             }}
           >
@@ -467,9 +469,30 @@ export function BlitzHud({
               aria-label="Type a country name"
               placeholder="Type a country name (auto-matches as you type)…"
               autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              enterKeyHint="go"
               spellCheck={false}
             />
-            <button type="submit" className="btn btn-emerald">
+            {inputValue.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-ghost input-clear-btn"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  clearDeferTimer();
+                  setInputValue('');
+                }}
+                aria-label="Clear input"
+              >
+                <X size={14} />
+              </button>
+            )}
+            <button
+              type="submit"
+              className="btn btn-emerald"
+              onPointerDown={(e) => e.preventDefault()}
+            >
               Enter
             </button>
           </form>

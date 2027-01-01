@@ -12,6 +12,7 @@ import {
   SkipForward,
   Sparkles,
   Trophy,
+  X,
   XCircle,
 } from 'lucide-react';
 import { normalizeGeoText, type CountryMeta } from '../data/countries';
@@ -54,6 +55,8 @@ interface QuizHudProps {
   onNextQuestion: () => void;
   onRecenter: () => void;
   onRestart: () => void;
+  typingAutocomplete?: boolean;
+  onTypingAutocompleteChange?: (enabled: boolean) => void;
   onNotifySetting?: (message: string) => void;
 }
 
@@ -84,13 +87,28 @@ export function QuizHud({
   onNextQuestion,
   onRecenter,
   onRestart,
+  typingAutocomplete,
+  onTypingAutocompleteChange,
   onNotifySetting,
 }: QuizHudProps) {
   const [inputValue, setInputValue] = useState('');
   const [shake, setShake] = useState(false);
-  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [localShowSuggestions, setLocalShowSuggestions] = useState(() => isCoarsePointer());
   const [selectedSugIdx, setSelectedSugIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const showSuggestions = typingAutocomplete ?? localShowSuggestions;
+  const toggleSuggestions = () => {
+    const next = !showSuggestions;
+    if (onTypingAutocompleteChange) {
+      onTypingAutocompleteChange(next);
+    } else {
+      setLocalShowSuggestions(next);
+      onNotifySetting?.(
+        next ? 'Autocomplete suggestions enabled' : 'Autocomplete suggestions disabled',
+      );
+    }
+  };
 
   const isTypingMode =
     mode === 'identify' ||
@@ -178,7 +196,7 @@ export function QuizHud({
   const suggestions = useMemo(() => {
     if (!showSuggestions || !isTypingMode || awaitingNext) return [];
     const norm = normalizeGeoText(inputValue);
-    if (norm.length < 1) return [];
+    if (norm.length < 2) return [];
     const list: { label: string; sub: string }[] = [];
     const seen = new Set<string>();
     for (const c of pool) {
@@ -210,7 +228,9 @@ export function QuizHud({
     } else {
       setShake(true);
       setTimeout(() => setShake(false), 340);
-      inputRef.current?.select();
+      if (!isCoarsePointer()) {
+        inputRef.current?.select();
+      }
     }
   };
 
@@ -608,12 +628,27 @@ export function QuizHud({
               type="text"
               className="geo-input"
               value={inputValue}
-              disabled={awaitingNext}
+              readOnly={awaitingNext}
               onChange={(e) => {
+                if (awaitingNext) return;
                 setInputValue(e.target.value);
                 setSelectedSugIdx(0);
               }}
               onKeyDown={(e) => {
+                if (awaitingNext) {
+                  if (
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.shiftKey &&
+                    (e.key === 'Enter' || e.key === ' ')
+                  ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onNextQuestion();
+                  }
+                  return;
+                }
                 if (suggestions.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -639,8 +674,26 @@ export function QuizHud({
                     : 'Type the country name…'
               }
               autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              enterKeyHint={awaitingNext ? 'next' : 'go'}
               spellCheck={false}
             />
+
+            {inputValue.length > 0 && !awaitingNext && (
+              <button
+                type="button"
+                className="btn btn-ghost input-clear-btn"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setInputValue('');
+                  setSelectedSugIdx(0);
+                }}
+                aria-label="Clear input"
+              >
+                <X size={14} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -649,24 +702,27 @@ export function QuizHud({
               style={{
                 color: showSuggestions ? 'var(--accent-gold)' : 'var(--text-muted)',
               }}
-              onClick={() => {
-                const next = !showSuggestions;
-                setShowSuggestions(next);
-                onNotifySetting?.(
-                  next ? 'Autocomplete suggestions enabled' : 'Autocomplete suggestions disabled',
-                );
-              }}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={toggleSuggestions}
               title="Toggle autocomplete suggestions"
             >
               Auto {showSuggestions ? 'ON' : 'OFF'}
             </button>
 
             {awaitingNext ? (
-              <button type="button" className="btn btn-primary" onClick={onNextQuestion}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                onPointerDown={(e) => e.preventDefault()}
+              >
                 Next <ArrowRight size={15} />
               </button>
             ) : (
-              <button type="submit" className="btn btn-primary">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                onPointerDown={(e) => e.preventDefault()}
+              >
                 Check
               </button>
             )}

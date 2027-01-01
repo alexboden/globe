@@ -623,6 +623,12 @@ function computeAdaptiveFov(width: number, height: number): number {
   return Math.min(68, 2 * Math.atan(BASE_TAN_HALF_FOV / effectiveAspect) * RAD2DEG);
 }
 
+export interface ViewportKeyboardInsets {
+  kbOpen: boolean;
+  kbBottom: number;
+  vvOffsetTop: number;
+}
+
 /** Shift the globe's optical center downward on mobile/narrow viewports to stay clear of the top HUD */
 function computeVerticalOffsetPx(width: number, height: number): number {
   if (height < 500) {
@@ -635,6 +641,33 @@ function computeVerticalOffsetPx(width: number, height: number): number {
     return Math.round(Math.min(54, Math.max(28, height * 0.052)));
   }
   return 0;
+}
+
+/**
+ * Computes Three.js PerspectiveCamera.setViewOffset Y parameter.
+ * - Negative Y shifts the globe's optical center downward (clears top HUD when idle).
+ * - Positive Y shifts the optical center upward (centers the target in the visible band
+ *   above a mobile virtual keyboard + bottom typing dock).
+ */
+export function computeCameraViewOffsetY(
+  width: number,
+  height: number,
+  insets?: ViewportKeyboardInsets,
+): number {
+  if (insets?.kbOpen) {
+    const kbBottom = Math.max(0, insets.kbBottom);
+    const vvTop = Math.max(0, insets.vvOffsetTop);
+    const topChromePx = width <= 640 ? 96 : 112;
+    const dockReservePx = 68;
+    const visibleTop = vvTop + topChromePx;
+    const visibleBottom = Math.max(visibleTop + 80, height - kbBottom - dockReservePx);
+    const desiredCenterY = (visibleTop + visibleBottom) * 0.5;
+    const maxShift = Math.round(height * 0.34);
+    const rawOffsetY = Math.round(height * 0.5 - desiredCenterY);
+    return Math.max(-maxShift, Math.min(maxShift, rawOffsetY));
+  }
+  const downwardOffset = computeVerticalOffsetPx(width, height);
+  return downwardOffset > 0 ? -downwardOffset : 0;
 }
 
 function hashKey(str: string): number {
@@ -808,6 +841,11 @@ export class GlobeEngine {
   private disposed = false;
   private width = 1;
   private height = 1;
+  private viewportInsets: ViewportKeyboardInsets = {
+    kbOpen: false,
+    kbBottom: 0,
+    vvOffsetTop: 0,
+  };
   private lastFrameTime = performance.now();
 
   constructor(
@@ -2614,14 +2652,33 @@ export class GlobeEngine {
     this.requestRender();
   };
 
+  public setViewportInsets(insets: ViewportKeyboardInsets): void {
+    const nextKbOpen = Boolean(insets.kbOpen);
+    const nextKbBottom = Math.max(0, Math.round(insets.kbBottom));
+    const nextVvTop = Math.max(0, Math.round(insets.vvOffsetTop));
+    if (
+      this.viewportInsets.kbOpen === nextKbOpen &&
+      this.viewportInsets.kbBottom === nextKbBottom &&
+      this.viewportInsets.vvOffsetTop === nextVvTop
+    ) {
+      return;
+    }
+    this.viewportInsets = {
+      kbOpen: nextKbOpen,
+      kbBottom: nextKbBottom,
+      vvOffsetTop: nextVvTop,
+    };
+    this.applyCameraProjection();
+    this.requestRender();
+  }
+
   private applyCameraProjection(): void {
     this.camera.fov = computeAdaptiveFov(this.width, this.height);
     this.camera.aspect = this.width / this.height;
     this.camera.near = Math.max(0.03, (this.camDist - 1.0) * 0.2);
-    const offsetY = computeVerticalOffsetPx(this.width, this.height);
-    if (offsetY > 0) {
-      // Negative view offset Y shifts the optical center downward on screen
-      this.camera.setViewOffset(this.width, this.height, 0, -offsetY, this.width, this.height);
+    const viewOffsetY = computeCameraViewOffsetY(this.width, this.height, this.viewportInsets);
+    if (viewOffsetY !== 0) {
+      this.camera.setViewOffset(this.width, this.height, 0, viewOffsetY, this.width, this.height);
     } else {
       this.camera.clearViewOffset();
     }

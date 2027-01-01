@@ -476,7 +476,9 @@ export function LearnHud({
     } else {
       setShake(true);
       setTimeout(() => setShake(false), 340);
-      inputRef.current?.select();
+      if (!isCoarsePointer()) {
+        inputRef.current?.select();
+      }
     }
   };
 
@@ -1090,9 +1092,30 @@ export function LearnHud({
                       : 'Type the highlighted country…'
                 }
                 autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                enterKeyHint="go"
                 spellCheck={false}
               />
-              <button type="submit" className="btn btn-primary">
+              {inputValue.length > 0 && !awaitingRating && (
+                <button
+                  type="button"
+                  className="btn btn-ghost input-clear-btn"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setInputValue('');
+                    setSelectedSugIdx(0);
+                  }}
+                  aria-label="Clear input"
+                >
+                  <X size={14} />
+                </button>
+              )}
+              <button
+                type="submit"
+                className="btn btn-primary"
+                onPointerDown={(e) => e.preventDefault()}
+              >
                 Check
               </button>
             </form>

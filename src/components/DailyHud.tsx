@@ -15,6 +15,7 @@ import {
   MapPin,
   SkipForward,
   Trophy,
+  X,
   XCircle,
 } from 'lucide-react';
 import { COUNTRIES, COUNTRY_BY_ID, normalizeGeoText } from '../data/countries';
@@ -53,6 +54,8 @@ interface DailyHudProps {
   onRecenter: () => void;
   onFlyToCountry: (countryId: string) => void;
   onPlayToday?: () => void;
+  typingAutocomplete?: boolean;
+  onTypingAutocompleteChange?: (enabled: boolean) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -77,15 +80,27 @@ export function DailyHud({
   onRecenter,
   onFlyToCountry,
   onPlayToday,
+  typingAutocomplete,
+  onTypingAutocompleteChange,
   onNotify,
 }: DailyHudProps) {
   const [inputValue, setInputValue] = useState('');
   const [shake, setShake] = useState(false);
   const [copiedResults, setCopiedResults] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [localShowSuggestions, setLocalShowSuggestions] = useState(() => isCoarsePointer());
   const [selectedSugIdx, setSelectedSugIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const showSuggestions = typingAutocomplete ?? localShowSuggestions;
+  const toggleSuggestions = () => {
+    const next = !showSuggestions;
+    if (onTypingAutocompleteChange) {
+      onTypingAutocompleteChange(next);
+    } else {
+      setLocalShowSuggestions(next);
+    }
+  };
   const copiedResultsTimerRef = useRef<number | null>(null);
   const copiedLinkTimerRef = useRef<number | null>(null);
 
@@ -223,7 +238,7 @@ export function DailyHud({
   const suggestions = useMemo(() => {
     if (!showSuggestions || !isTyping || awaitingNext || !currentQuestion) return [];
     const norm = normalizeGeoText(inputValue);
-    if (norm.length < 1) return [];
+    if (norm.length < 2) return [];
     const list: { label: string; sub: string }[] = [];
     const seen = new Set<string>();
     for (const c of COUNTRIES) {
@@ -255,7 +270,9 @@ export function DailyHud({
     } else {
       setShake(true);
       setTimeout(() => setShake(false), 340);
-      inputRef.current?.select();
+      if (!isCoarsePointer()) {
+        inputRef.current?.select();
+      }
     }
   };
 
@@ -676,12 +693,27 @@ export function DailyHud({
               type="text"
               className="geo-input"
               value={inputValue}
-              disabled={awaitingNext}
+              readOnly={awaitingNext}
               onChange={(e) => {
+                if (awaitingNext) return;
                 setInputValue(e.target.value);
                 setSelectedSugIdx(0);
               }}
               onKeyDown={(e) => {
+                if (awaitingNext) {
+                  if (
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.shiftKey &&
+                    (e.key === 'Enter' || e.key === ' ')
+                  ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onNextQuestion();
+                  }
+                  return;
+                }
                 if (suggestions.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -701,8 +733,25 @@ export function DailyHud({
                   : 'Type the country name…'
               }
               autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              enterKeyHint={awaitingNext ? 'next' : 'go'}
               spellCheck={false}
             />
+            {inputValue.length > 0 && !awaitingNext && (
+              <button
+                type="button"
+                className="btn btn-ghost input-clear-btn"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setInputValue('');
+                  setSelectedSugIdx(0);
+                }}
+                aria-label="Clear input"
+              >
+                <X size={14} />
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost auto-toggle-btn"
@@ -710,17 +759,26 @@ export function DailyHud({
               style={{
                 color: showSuggestions ? 'var(--accent-gold)' : 'var(--text-muted)',
               }}
-              onClick={() => setShowSuggestions((v) => !v)}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={toggleSuggestions}
               title="Toggle autocomplete suggestions"
             >
               Auto {showSuggestions ? 'ON' : 'OFF'}
             </button>
             {awaitingNext ? (
-              <button type="button" className="btn btn-primary" onClick={onNextQuestion}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                onPointerDown={(e) => e.preventDefault()}
+              >
                 Next <ArrowRight size={14} />
               </button>
             ) : (
-              <button type="submit" className="btn btn-primary">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                onPointerDown={(e) => e.preventDefault()}
+              >
                 <Trophy size={13} /> Check
               </button>
             )}

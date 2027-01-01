@@ -5,6 +5,7 @@ import {
   type CountryState,
   type GlobeHoverEvent,
   type GlobeTheme,
+  type ViewportKeyboardInsets,
 } from './GlobeEngine';
 import type { GlobeFeature } from './geoData';
 
@@ -17,6 +18,7 @@ export interface GlobeCanvasHandle {
   resetView: () => void;
   flashWrongCountry: (key: string, durationMs?: number) => void;
   showDistanceArc: (from: [number, number], to: [number, number], durationMs?: number) => void;
+  setViewportInsets: (insets: ViewportKeyboardInsets) => void;
 }
 
 interface GlobeCanvasProps {
@@ -153,6 +155,7 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
     resetView: () => engineRef.current?.resetView(),
     flashWrongCountry: (key, dur) => engineRef.current?.flashWrongCountry(key, dur),
     showDistanceArc: (from, to, dur) => engineRef.current?.showDistanceArc(from, to, dur),
+    setViewportInsets: (insets) => engineRef.current?.setViewportInsets(insets),
   }));
 
   return (
