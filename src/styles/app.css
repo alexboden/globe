@@ -2655,23 +2655,34 @@ button.hint-pill.clickable:hover {
     max-height: 52dvh;
   }
 
-  /* Full-screen friendly Practice Lists, Records & Settings modals */
+  /* Full-screen Settings, Practice Lists & Personal Records views on mobile (no peeking globe) */
   .modal-backdrop {
-    padding:
-      max(8px, env(safe-area-inset-top))
-      max(8px, env(safe-area-inset-right))
-      max(8px, env(safe-area-inset-bottom))
-      max(8px, env(safe-area-inset-left));
-    align-items: flex-end;
+    padding: 0;
+    align-items: stretch;
+    background: var(--app-bg-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 
-  .lists-modal {
-    max-height: min(88dvh, calc(100dvh - max(16px, env(safe-area-inset-top) + env(safe-area-inset-bottom))));
-    border-radius: 18px;
+  .lists-modal,
+  .records-modal {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    background: var(--app-bg);
   }
 
   .lists-modal-header {
-    padding: 13px 14px;
+    padding:
+      max(14px, env(safe-area-inset-top))
+      max(14px, env(safe-area-inset-right))
+      13px
+      max(14px, env(safe-area-inset-left));
+    background: var(--surface-glass-strong);
   }
 
   .lists-modal-title {
@@ -2683,8 +2694,12 @@ button.hint-pill.clickable:hover {
   }
 
   .lists-modal-body {
-    padding: 12px 14px;
-    gap: 12px;
+    padding:
+      14px
+      max(14px, env(safe-area-inset-right))
+      max(20px, env(safe-area-inset-bottom))
+      max(14px, env(safe-area-inset-left));
+    gap: 14px;
   }
 
   .editor-search-wrap {
@@ -2886,6 +2901,10 @@ button.hint-pill.clickable:hover {
   border: 1px solid var(--accent-gold-border);
   color: var(--text-gold-soft);
   line-height: 1.25;
+}
+
+.learn-hub-mobile-backdrop {
+  display: none;
 }
 
 .learn-hub-panel {
@@ -3675,21 +3694,57 @@ button.hint-pill.clickable:hover {
 }
 
 @media (max-width: 640px) {
+  .learn-hub-mobile-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 17;
+    background: var(--app-bg);
+    pointer-events: auto;
+  }
+
+  .learn-hub-mobile-backdrop::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: var(--app-bg-pattern);
+    background-size: var(--app-bg-pattern-size);
+    opacity: var(--app-bg-pattern-opacity);
+  }
+
   .learn-hub-panel {
     left: max(10px, env(safe-area-inset-left));
     right: max(10px, env(safe-area-inset-right));
-    top: auto;
+    top: calc(max(8px, env(safe-area-inset-top)) + 48px);
     bottom: max(10px, env(safe-area-inset-bottom));
     width: auto;
-    max-height: 62dvh;
-    padding: 13px 14px;
-    gap: 10px;
-    border-radius: 16px;
+    max-height: none;
+    padding: 14px 15px;
+    gap: 11px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-glass-strong);
     -webkit-overflow-scrolling: touch;
   }
 
   .learn-hub-panel.collapsed-mobile {
+    top: auto;
+    bottom: max(10px, env(safe-area-inset-bottom));
     max-height: none;
+    background: var(--surface-glass);
+  }
+
+  .learn-hub-panel.collapsed-mobile .learn-track-tabs,
+  .learn-hub-panel.collapsed-mobile .anki-counters-row,
+  .learn-hub-panel.collapsed-mobile .learn-streak-forecast,
+  .learn-hub-panel.collapsed-mobile .learn-mastery-block {
+    display: none;
+  }
+
+  .learn-hub-panel.collapsed-mobile .anki-deck-card {
+    padding: 0;
+    border: none;
+    background: transparent;
   }
 
   .learn-mobile-toggle {
@@ -4610,6 +4665,14 @@ button.hint-pill.clickable:hover {
     top: calc(max(8px, env(safe-area-inset-top)) + 50px);
   }
 
+  .learn-hub-panel {
+    top: calc(max(8px, env(safe-area-inset-top)) + 54px);
+  }
+
+  .learn-hub-panel.collapsed-mobile {
+    top: auto;
+  }
+
   .region-switcher-menu {
     top: calc(max(8px, env(safe-area-inset-top)) + 48px);
   }
@@ -4731,6 +4794,10 @@ button.hint-pill.clickable:hover {
   }
 
   /* Side-dock sheets on the left in landscape so the globe stays wide open on the right */
+  .learn-hub-mobile-backdrop {
+    display: none;
+  }
+
   .explore-card,
   .learn-hub-panel,
   .summary-panel {

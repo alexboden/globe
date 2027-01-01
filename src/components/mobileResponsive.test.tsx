@@ -1,9 +1,11 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COUNTRIES } from '../data/countries';
+import { createEmptySrsStore } from '../game/srs';
 import { BlitzHud } from './BlitzHud';
 import { BordersHud } from './BordersHud';
 import { ExploreHud } from './ExploreHud';
+import { LearnHub } from './learn/LearnHub';
 import { LearnWikiAside } from './learn/LearnWikiAside';
 import { QuizHud } from './QuizHud';
 
@@ -178,5 +180,45 @@ describe('Mobile-friendly view behaviors', () => {
     const option = getByRole('option', { name: /france/i });
     fireEvent.pointerDown(option);
     expect(onSubmitText).toHaveBeenCalledWith('France');
+  });
+
+  it('LearnHub renders opaque mobile backdrop when expanded and hides it when toggled to Map view', () => {
+    const { container, getByRole } = render(
+      <LearnHub
+        pool={[france, germany]}
+        selection="World"
+        selectionLabel="World"
+        srsStore={createEmptySrsStore()}
+        learnTrack="countries"
+        onLearnTrackChange={vi.fn()}
+        studyStreak={{ currentStreak: 1, bestStreak: 1, todayCount: 5, activeDaysTotal: 1 }}
+        nowMs={Date.now()}
+        recallStyle="mixed"
+        onRecallStyleChange={vi.fn()}
+        dailyNewLimit={10}
+        onDailyNewLimitChange={vi.fn()}
+        burySiblings={true}
+        onBurySiblingsChange={vi.fn()}
+        typingAutocomplete={false}
+        onTypingAutocompleteChange={vi.fn()}
+        drillFilter="all-learned"
+        onDrillFilterChange={vi.fn()}
+        onStartAnkiStudy={vi.fn()}
+        onAddExtraNewToday={vi.fn()}
+        onStartCramKnown={vi.fn()}
+        onStartTroubleSpots={vi.fn()}
+        onPreviewCluster={vi.fn()}
+        onUnsuspendAll={vi.fn()}
+        onResetSrs={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('.learn-hub-mobile-backdrop')).toBeTruthy();
+    const mapBtn = getByRole('button', { name: /map/i });
+    fireEvent.click(mapBtn);
+
+    expect(container.querySelector('.learn-hub-mobile-backdrop')).toBeNull();
+    expect(container.querySelector('.learn-hub-panel.collapsed-mobile')).toBeTruthy();
+    expect(getByRole('button', { name: /deck/i })).toBeTruthy();
   });
 });
