@@ -3,6 +3,7 @@ import path from 'node:path';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PREFERENCES, sanitizePreferences } from '../game/preferences';
+import { computeCameraViewOffsetY } from './GlobeEngine';
 
 function resolveThreeIncludes(shader: string): string {
   return shader.replace(/^[ \t]*#include[ \t]+<([\w\d./]+)>/gm, (_match, chunkName: string) => {
@@ -67,5 +68,43 @@ describe('GlobeEngine custom shaders & transparentGlobe setting', () => {
     expect(sanitizePreferences({ transparentGlobe: 'yes' }).transparentGlobe).toBe(false);
     expect(engineSrc).toContain('public setTransparentGlobe(enabled: boolean): void');
     expect(engineSrc).toContain('this.oceanMesh.visible = !enabled;');
+  });
+
+  it('re-centers the 3D globe upward into the visible band when a mobile virtual keyboard opens', () => {
+    // Idle phone (390x744): negative viewOffsetY shifts optical center downward below top prompt card
+    const idleOffset = computeCameraViewOffsetY(390, 744, {
+      kbOpen: false,
+      kbBottom: 0,
+      vvOffsetTop: 0,
+    });
+    expect(idleOffset).toBeLessThan(0);
+
+    // iOS Safari overlay keyboard (300px tall): positive viewOffsetY shifts optical center UPWARD above keyboard
+    const iosKbOffset = computeCameraViewOffsetY(390, 744, {
+      kbOpen: true,
+      kbBottom: 300,
+      vvOffsetTop: 0,
+    });
+    expect(iosKbOffset).toBeGreaterThan(80);
+
+    // iOS Safari with visualViewport scrolled (vvOffsetTop=80, kbBottom=220): shifts less than vvOffsetTop=0
+    const iosScrolledOffset = computeCameraViewOffsetY(390, 744, {
+      kbOpen: true,
+      kbBottom: 220,
+      vvOffsetTop: 80,
+    });
+    expect(iosScrolledOffset).toBeGreaterThan(0);
+    expect(iosScrolledOffset).toBeLessThan(iosKbOffset);
+
+    // Android Chrome with interactive-widget=resizes-content (layout viewport shrunk to 390x444)
+    const androidResizedOffset = computeCameraViewOffsetY(390, 444, {
+      kbOpen: true,
+      kbBottom: 0,
+      vvOffsetTop: 0,
+    });
+    // Optical center at 444/2 - androidResizedOffset sits midway between compact top prompt (~96) and dock (~376)
+    const opticalCenterY = 444 * 0.5 - androidResizedOffset;
+    expect(opticalCenterY).toBeGreaterThan(210);
+    expect(opticalCenterY).toBeLessThan(260);
   });
 });

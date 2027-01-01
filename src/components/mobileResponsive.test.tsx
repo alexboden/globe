@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COUNTRIES } from '../data/countries';
+import { sanitizePreferences } from '../game/preferences';
 import { createEmptySrsStore } from '../game/srs';
 import { BlitzHud } from './BlitzHud';
 import { BordersHud } from './BordersHud';
@@ -11,6 +12,7 @@ import { QuizHud } from './QuizHud';
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 const france = COUNTRIES.find((c) => c.name === 'France')!;
@@ -220,5 +222,168 @@ describe('Mobile-friendly view behaviors', () => {
     expect(container.querySelector('.learn-hub-mobile-backdrop')).toBeNull();
     expect(container.querySelector('.learn-hub-panel.collapsed-mobile')).toBeTruthy();
     expect(getByRole('button', { name: /deck/i })).toBeTruthy();
+  });
+
+  it('keeps typing input focusable (readOnly, not disabled) during awaitingNext, applies mobile keyboard attributes, and clears cleanly', () => {
+    const onNextQuestion = vi.fn();
+    const onSubmitText = vi.fn(() => false);
+    const { getByRole, queryByRole, rerender } = render(
+      <QuizHud
+        mode="identify"
+        capitalsSubMode="name-capital"
+        flagsSubMode="name-country"
+        onCapitalsSubModeChange={vi.fn()}
+        onFlagsSubModeChange={vi.fn()}
+        roundLength={10}
+        onRoundLengthChange={vi.fn()}
+        pool={[france, germany]}
+        currentTarget={france}
+        questionIndex={0}
+        totalQuestions={2}
+        score={0}
+        streak={0}
+        attemptsUsed={0}
+        maxAttempts={3}
+        hintLevel={0}
+        awaitingNext={false}
+        wasCorrect={null}
+        feedback={null}
+        typingAutocomplete={true}
+        onTypingAutocompleteChange={vi.fn()}
+        onSubmitText={onSubmitText}
+        onRequestHint={vi.fn()}
+        onRevealOrSkip={vi.fn()}
+        onNextQuestion={onNextQuestion}
+        onRecenter={vi.fn()}
+        onRestart={vi.fn()}
+      />,
+    );
+
+    const input = getByRole('textbox', { name: /country name/i }) as HTMLInputElement;
+    expect(input.getAttribute('autocorrect')).toBe('off');
+    expect(input.getAttribute('autocapitalize')).toBe('none');
+    expect(input.getAttribute('enterkeyhint')).toBe('go');
+    expect(input.disabled).toBe(false);
+
+    // Requires 2+ characters before showing autocomplete suggestions
+    fireEvent.change(input, { target: { value: 'F' } });
+    expect(queryByRole('listbox')).toBeNull();
+
+    fireEvent.change(input, { target: { value: 'Fr' } });
+    expect(getByRole('option', { name: /france/i })).toBeTruthy();
+
+    // Clear button resets value without blurring the input
+    input.focus();
+    const clearBtn = getByRole('button', { name: /clear input/i });
+    const pdEvent = new PointerEvent('pointerdown', { bubbles: true, cancelable: true });
+    clearBtn.dispatchEvent(pdEvent);
+    expect(pdEvent.defaultPrevented).toBe(true);
+    fireEvent.click(clearBtn);
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+
+    // During awaitingNext, input stays enabled (readOnly) so virtual keyboard doesn't yo-yo
+    rerender(
+      <QuizHud
+        mode="identify"
+        capitalsSubMode="name-capital"
+        flagsSubMode="name-country"
+        onCapitalsSubModeChange={vi.fn()}
+        onFlagsSubModeChange={vi.fn()}
+        roundLength={10}
+        onRoundLengthChange={vi.fn()}
+        pool={[france, germany]}
+        currentTarget={france}
+        questionIndex={0}
+        totalQuestions={2}
+        score={100}
+        streak={1}
+        attemptsUsed={1}
+        maxAttempts={3}
+        hintLevel={0}
+        awaitingNext={true}
+        wasCorrect={true}
+        feedback={null}
+        typingAutocomplete={true}
+        onTypingAutocompleteChange={vi.fn()}
+        onSubmitText={onSubmitText}
+        onRequestHint={vi.fn()}
+        onRevealOrSkip={vi.fn()}
+        onNextQuestion={onNextQuestion}
+        onRecenter={vi.fn()}
+        onRestart={vi.fn()}
+      />,
+    );
+
+    expect(input.disabled).toBe(false);
+    expect(input.readOnly).toBe(true);
+    expect(input.getAttribute('enterkeyhint')).toBe('next');
+
+    // Pressing Enter while focused on readOnly input advances exactly once
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onNextQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('defaults persisted typing autocomplete ON for coarse pointers and avoids input.select() on wrong guesses on touch', () => {
+    const matchMediaMock = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(pointer: coarse)',
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    vi.stubGlobal('matchMedia', matchMediaMock);
+
+    // Fresh preferences default autocomplete ON for touch devices, while honoring explicit false
+    expect(sanitizePreferences({}).learnTypingAutocomplete).toBe(true);
+    expect(sanitizePreferences({ learnTypingAutocomplete: false }).learnTypingAutocomplete).toBe(
+      false,
+    );
+
+    const onSubmitText = vi.fn(() => false);
+    const { getByRole } = render(
+      <QuizHud
+        mode="identify"
+        capitalsSubMode="name-capital"
+        flagsSubMode="name-country"
+        onCapitalsSubModeChange={vi.fn()}
+        onFlagsSubModeChange={vi.fn()}
+        roundLength={10}
+        onRoundLengthChange={vi.fn()}
+        pool={[france, germany]}
+        currentTarget={france}
+        questionIndex={0}
+        totalQuestions={2}
+        score={0}
+        streak={0}
+        attemptsUsed={0}
+        maxAttempts={3}
+        hintLevel={0}
+        awaitingNext={false}
+        wasCorrect={null}
+        feedback={null}
+        onSubmitText={onSubmitText}
+        onRequestHint={vi.fn()}
+        onRevealOrSkip={vi.fn()}
+        onNextQuestion={vi.fn()}
+        onRecenter={vi.fn()}
+        onRestart={vi.fn()}
+      />,
+    );
+
+    // Auto starts ON on coarse pointers
+    expect(getByRole('button', { name: /auto on/i })).toBeTruthy();
+
+    // Wrong guess does not trigger input.select() on touch devices (prevents iOS Copy/Look Up popup)
+    const input = getByRole('textbox', { name: /country name/i }) as HTMLInputElement;
+    const selectSpy = vi.spyOn(input, 'select');
+    fireEvent.change(input, { target: { value: 'Wrongland' } });
+    fireEvent.submit(input.closest('form')!);
+    expect(onSubmitText).toHaveBeenCalledWith('Wrongland');
+    expect(selectSpy).not.toHaveBeenCalled();
   });
 });

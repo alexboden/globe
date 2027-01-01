@@ -365,22 +365,64 @@ export default function App() {
     };
   }, []);
 
-  // Track mobile virtual keyboard height so bottom typing dock floats cleanly above it
+  // Track mobile virtual keyboard height & visual viewport scroll so HUD and 3D globe stay framed
   useEffect(() => {
     const vv = window.visualViewport;
-    if (!vv) return;
-    const updateKbOffset = () => {
-      const kbHeight = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-      const rounded = Math.round(kbHeight);
-      document.documentElement.style.setProperty('--kb-offset', `${rounded}px`);
-      document.documentElement.dataset.kbOpen = rounded > 100 ? 'true' : 'false';
+    let lastWidth = Math.round(window.innerWidth);
+    let baselineHeight = Math.round(window.innerHeight);
+    let focusCheckTimer: number | null = null;
+
+    const updateViewportInsets = () => {
+      const curWidth = Math.round(window.innerWidth);
+      const curInnerHeight = Math.round(window.innerHeight);
+      if (Math.abs(curWidth - lastWidth) > 40) {
+        // Orientation or window width changed — reset baseline height for new orientation
+        lastWidth = curWidth;
+        baselineHeight = curInnerHeight;
+      } else if (curInnerHeight > baselineHeight) {
+        baselineHeight = curInnerHeight;
+      }
+
+      const vvHeight = vv ? vv.height : curInnerHeight;
+      const vvOffsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      const kbBottom = Math.max(0, Math.round(curInnerHeight - vvHeight - vvOffsetTop));
+      const heightShrink = Math.max(0, Math.round(baselineHeight - vvHeight));
+
+      const activeEl = document.activeElement;
+      const isTextFocused =
+        activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement;
+      const kbOpen = kbBottom > 100 || (isTextFocused && heightShrink > 100);
+
+      document.documentElement.style.setProperty('--kb-offset', `${kbBottom}px`);
+      document.documentElement.style.setProperty('--vv-offset-top', `${vvOffsetTop}px`);
+      document.documentElement.dataset.kbOpen = kbOpen ? 'true' : 'false';
+      globeRef.current?.setViewportInsets({ kbOpen, kbBottom, vvOffsetTop });
     };
-    updateKbOffset();
-    vv.addEventListener('resize', updateKbOffset);
-    vv.addEventListener('scroll', updateKbOffset);
+
+    const scheduleUpdate = () => {
+      if (focusCheckTimer !== null) window.clearTimeout(focusCheckTimer);
+      focusCheckTimer = window.setTimeout(() => {
+        focusCheckTimer = null;
+        updateViewportInsets();
+      }, 60);
+    };
+
+    updateViewportInsets();
+    vv?.addEventListener('resize', updateViewportInsets);
+    vv?.addEventListener('scroll', updateViewportInsets);
+    window.addEventListener('resize', updateViewportInsets);
+    document.addEventListener('focusin', scheduleUpdate);
+    document.addEventListener('focusout', scheduleUpdate);
+
     return () => {
-      vv.removeEventListener('resize', updateKbOffset);
-      vv.removeEventListener('scroll', updateKbOffset);
+      if (focusCheckTimer !== null) window.clearTimeout(focusCheckTimer);
+      vv?.removeEventListener('resize', updateViewportInsets);
+      vv?.removeEventListener('scroll', updateViewportInsets);
+      window.removeEventListener('resize', updateViewportInsets);
+      document.removeEventListener('focusin', scheduleUpdate);
+      document.removeEventListener('focusout', scheduleUpdate);
+      document.documentElement.style.removeProperty('--kb-offset');
+      document.documentElement.style.removeProperty('--vv-offset-top');
       delete document.documentElement.dataset.kbOpen;
     };
   }, []);
@@ -2932,6 +2974,13 @@ export default function App() {
                 prefs.flagsSubMode,
               )
             }
+            typingAutocomplete={prefs.learnTypingAutocomplete}
+            onTypingAutocompleteChange={(enabled) => {
+              updatePref('learnTypingAutocomplete', enabled);
+              showSettingToast(
+                enabled ? 'Autocomplete suggestions enabled' : 'Autocomplete suggestions disabled',
+              );
+            }}
             onNotifySetting={showSettingToast}
           />
         )}
@@ -3017,6 +3066,13 @@ export default function App() {
             }}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
             onPlayToday={() => daily.startDailySession()}
+            typingAutocomplete={prefs.learnTypingAutocomplete}
+            onTypingAutocompleteChange={(enabled) => {
+              updatePref('learnTypingAutocomplete', enabled);
+              showSettingToast(
+                enabled ? 'Autocomplete suggestions enabled' : 'Autocomplete suggestions disabled',
+              );
+            }}
             onNotify={showSettingToast}
           />
         )}
@@ -3048,6 +3104,13 @@ export default function App() {
             onSubmitCountry={(value) => borders.handleBordersSubmit(prefs.bordersSubMode, value)}
             onRecenter={() => borders.recenterBorders(prefs.bordersSubMode)}
             onNextChallenge={() => borders.startBordersRound(prefs.bordersSubMode, pool)}
+            typingAutocomplete={prefs.learnTypingAutocomplete}
+            onTypingAutocompleteChange={(enabled) => {
+              updatePref('learnTypingAutocomplete', enabled);
+              showSettingToast(
+                enabled ? 'Autocomplete suggestions enabled' : 'Autocomplete suggestions disabled',
+              );
+            }}
             onNotifySetting={showSettingToast}
           />
         )}
