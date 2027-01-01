@@ -1,9 +1,8 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { BookmarkPlus, Flame, MapPin, RotateCcw, Sparkles, Target, Trophy } from 'lucide-react';
 import { type CountryMeta } from '../data/countries';
 import type { QuizRecord } from '../game/records';
 import { formatTime, type QuizQuestionResult } from '../game/types';
-import { useDialogFocusTrap } from '../utils/useDialogFocusTrap';
 import { CountryFlag } from './CountryFlag';
 
 type ReviewFilter = 'not-first' | 'missed' | 'missed-or-third' | 'multi-try';
@@ -57,9 +56,6 @@ export function SummaryModal({
   onPracticeCountries,
   onSaveAsList,
 }: SummaryModalProps) {
-  const panelRef = useRef<HTMLElement | null>(null);
-  useDialogFocusTrap(panelRef);
-
   const accuracy = totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
 
   const { missed, notFirstTry, missedOrThird, multiTry } = useMemo(() => {
@@ -131,13 +127,7 @@ export function SummaryModal({
     activeOption.id !== 'missed';
 
   return (
-    <aside
-      ref={panelRef}
-      tabIndex={-1}
-      className="summary-panel glass-panel hud-interactive"
-      role="dialog"
-      aria-label="Round summary"
-    >
+    <aside className="summary-panel glass-panel hud-interactive" aria-label="Round summary">
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div className="brand-mark" style={{ width: 34, height: 34 }}>
           <Trophy size={18} />

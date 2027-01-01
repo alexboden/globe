@@ -29,6 +29,11 @@ import {
 } from '../game/daily';
 import { formatTime, type FeedbackMessage } from '../game/types';
 import { copyTextToClipboard, isCoarsePointer } from '../utils/browser';
+import {
+  hasBlockingOverlay,
+  isInteractiveControlTarget,
+  rankSuggestionMatch,
+} from '../utils/keyboard';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
 import { CountryFlag } from './CountryFlag';
 
@@ -171,15 +176,11 @@ export function DailyHud({
   useEffect(() => {
     if (completedRecord) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || document.querySelector('.modal-backdrop')) return;
-      const inInput =
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement;
+      if (e.isComposing || hasBlockingOverlay()) return;
 
       if (awaitingNext) {
         if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-          if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+          if ((e.key === 'Enter' || e.key === ' ') && !isInteractiveControlTarget(e.target)) {
             e.preventDefault();
             onNextQuestion();
           }
@@ -223,22 +224,23 @@ export function DailyHud({
     if (!showSuggestions || !isTyping || awaitingNext || !currentQuestion) return [];
     const norm = normalizeGeoText(inputValue);
     if (norm.length < 1) return [];
-    const list: { label: string; sub: string }[] = [];
+    const buckets: [{ label: string; sub: string }[], { label: string; sub: string }[], { label: string; sub: string }[]] = [
+      [],
+      [],
+      [],
+    ];
     const seen = new Set<string>();
     for (const c of COUNTRIES) {
       const label = c.name;
       const key = normalizeGeoText(label);
       if (seen.has(key)) continue;
-      if (
-        key.includes(norm) ||
-        (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm))
-      ) {
+      const rank = rankSuggestionMatch(norm, label, c.aliases);
+      if (rank !== null) {
         seen.add(key);
-        list.push({ label, sub: c.continent });
+        buckets[rank].push({ label, sub: c.continent });
       }
-      if (list.length >= 6) break;
     }
-    return list;
+    return [...buckets[0], ...buckets[1], ...buckets[2]].slice(0, 6);
   }, [showSuggestions, isTyping, awaitingNext, currentQuestion, inputValue]);
 
   const handleSubmit = (val?: string) => {
