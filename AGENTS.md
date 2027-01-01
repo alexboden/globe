@@ -6,9 +6,10 @@ This file defines the required workflow for all agents developing in `alexboden/
 
 1. **Always develop in a dedicated Git worktree.** Never edit files directly in the primary repository checkout or commit directly to `main`.
 2. **One branch and worktree per task.** Base every branch on the latest `origin/main`.
-3. **Never push to `main` or merge your own PR.** Always push your branch and open a Pull Request targeting `main` for review.
-4. **Include screenshots in every PR** that affects UI, layout, styling, themes, modals, HUDs, or 3D globe rendering.
-5. **Verify everything before opening a PR.** Typecheck, build, and all test suites must pass cleanly.
+3. **Always open a Pull Request when work is ready for review.** Do not stop at uncommitted changes, local commits, or an un-PR'd branch, and do not wait to be asked — as soon as your changes are verified and ready for review, push your branch and open a PR targeting `main`.
+4. **Never push to `main` or merge your own PR.** All changes must go through a Pull Request for review.
+5. **Include screenshots in every PR** that affects UI, layout, styling, themes, modals, HUDs, or 3D globe rendering.
+6. **Verify everything before opening a PR.** Typecheck, build, and all test suites must pass cleanly.
 
 ---
 
@@ -124,7 +125,9 @@ Embed uploaded images in the PR description using:
 
 ## 5. Opening the Pull Request
 
-1. Review your own diff (`git status` and `git diff origin/main...HEAD`) to ensure only intended changes are included and no temporary files or screenshots were committed.
+Whenever your work is complete and verified, **always open a Pull Request automatically** before handing it off for review — do not wait for the user to ask or leave completed work only in a local worktree.
+
+1. Review your own diff (`git status` and `git diff origin/main...HEAD`) to ensure all intended changes are committed cleanly and no temporary files or screenshots were committed.
 2. Push your branch:
    ```bash
    git push -u origin <branch-name>
