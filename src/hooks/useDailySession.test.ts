@@ -97,7 +97,7 @@ describe('useDailySession', () => {
     );
 
     act(() => {
-      result.current.startDailySession(false);
+      result.current.startDailySession();
     });
 
     expect(result.current.questions).toHaveLength(10);
@@ -140,7 +140,7 @@ describe('useDailySession', () => {
     expect(stored.completions['2026-12-29'].score).toBe(1350);
   });
 
-  it('enforces MAX_DAILY_ATTEMPTS on handleDailyTextSubmit and resolves as missed on 3rd wrong answer', () => {
+  it('gives only one chance per question on pinpoint clicks and text submissions', () => {
     const { ref } = makeGlobeMock();
     const showToast = vi.fn();
     const showCountryFact = vi.fn();
@@ -149,46 +149,66 @@ describe('useDailySession', () => {
       useDailySession({ dataset, globeRef: ref, showToast, showCountryFact }),
     );
 
-    // Advance past Q0 (pinpoint) to Q1 (identify)
     act(() => {
-      result.current.startDailySession(false);
+      result.current.startDailySession();
     });
+    expect(result.current.maxAttempts).toBe(1);
+
+    // Q0 is pinpoint: clicking a non-sovereign territory does not consume the 1 chance
     const q0 = result.current.currentQuestion!;
+    expect(q0.kind).toBe('pinpoint');
+    const territoryFeature: GlobeFeature = {
+      ...makeFeature(q0.country),
+      key: 't_greenland',
+      countryId: null,
+      name: 'Greenland',
+      territoryNote: 'Greenland (autonomous territory of Denmark)',
+    };
+    act(() => {
+      result.current.handleDailyClick(territoryFeature);
+    });
+    expect(result.current.attemptsUsed).toBe(0);
+    expect(result.current.awaitingNext).toBe(false);
+
+    // 1st wrong country click immediately resolves as missed & awaits manual Next
+    const wrongCountry = COUNTRIES.find((c) => c.id !== q0.country.id)!;
+    act(() => {
+      result.current.handleDailyClick(dataset.featureByCountryId.get(wrongCountry.id)!);
+    });
+    expect(result.current.attemptsUsed).toBe(1);
+    expect(result.current.awaitingNext).toBe(true);
+    expect(result.current.wasCorrect).toBe(false);
+    expect(result.current.entries[0]).toMatchObject({
+      countryId: q0.country.id,
+      correct: false,
+      attempts: 1,
+    });
+
+    // Clicking the right country while awaitingNext is ignored
     act(() => {
       result.current.handleDailyClick(dataset.featureByCountryId.get(q0.country.id)!);
     });
-    act(() => {
-      vi.advanceTimersByTime(1100);
-    });
+    expect(result.current.entries).toHaveLength(1);
 
+    // Advance manually to Q1 (identify)
+    act(() => {
+      result.current.advanceDaily();
+    });
     expect(result.current.currentQuestion?.kind).toBe('identify');
 
-    // Submit 2 wrong answers — still active
+    // 1st wrong text answer immediately hits MAX_DAILY_ATTEMPTS (1) -> resolves as missed & awaits manual Next
     act(() => {
       expect(result.current.handleDailyTextSubmit('zzzzz')).toBe(false);
     });
     expect(result.current.attemptsUsed).toBe(1);
-    expect(result.current.awaitingNext).toBe(false);
-
-    act(() => {
-      expect(result.current.handleDailyTextSubmit('yyyyy')).toBe(false);
-    });
-    expect(result.current.attemptsUsed).toBe(2);
-    expect(result.current.awaitingNext).toBe(false);
-
-    // 3rd wrong answer hits MAX_DAILY_ATTEMPTS -> resolves as missed & awaits manual Next
-    act(() => {
-      expect(result.current.handleDailyTextSubmit('xxxxx')).toBe(false);
-    });
-    expect(result.current.attemptsUsed).toBe(3);
     expect(result.current.awaitingNext).toBe(true);
     expect(result.current.wasCorrect).toBe(false);
     expect(result.current.entries[1]).toMatchObject({
       correct: false,
-      attempts: 3,
+      attempts: 1,
     });
 
-    // 4th attempt while awaitingNext is ignored
+    // Follow-up attempt while awaitingNext is ignored
     const q1 = result.current.currentQuestion!;
     act(() => {
       expect(result.current.handleDailyTextSubmit(q1.country.name)).toBe(false);
@@ -207,7 +227,7 @@ describe('useDailySession', () => {
     );
 
     act(() => {
-      result.current.startDailySession(false);
+      result.current.startDailySession();
     });
     expect(result.current.dateKey).toBe('2026-12-29');
     const dec29Ids = result.current.questions.map((q) => q.country.id);
@@ -240,7 +260,7 @@ describe('useDailySession', () => {
 
     // Starting a brand-new session now picks up 2026-12-30
     act(() => {
-      result.current.startDailySession(false);
+      result.current.startDailySession();
     });
     expect(result.current.dateKey).toBe('2026-12-30');
     expect(result.current.completedRecord).toBeNull();
@@ -256,7 +276,7 @@ describe('useDailySession', () => {
     );
 
     act(() => {
-      result.current.startDailySession(false);
+      result.current.startDailySession();
     });
     // Start schedules a 60ms frameQuestion timeout; answer Q0 to schedule 1050ms auto-advance timeout
     const q0 = result.current.currentQuestion!;
@@ -277,7 +297,7 @@ describe('useDailySession', () => {
     expect(api.flyToCountry).not.toHaveBeenCalled();
   });
 
-  it('colors 3rd-try-with-hint as correct3 (not correct2) in applyDailyGlobeStates and memoizes return value', () => {
+  it('colors hinted 1st-try as correct2, preserves legacy correct3 coloring, and memoizes return value', () => {
     const { ref } = makeGlobeMock();
     const showToast = vi.fn();
     const showCountryFact = vi.fn();
@@ -290,21 +310,14 @@ describe('useDailySession', () => {
     rerender();
     expect(result.current).toBe(firstReturn);
 
-    // Start session; Q0 is pinpoint — use hint, miss twice, hit on 3rd try
+    // Start session; Q0 is pinpoint — use hint and hit on the single attempt
     act(() => {
-      result.current.startDailySession(false);
+      result.current.startDailySession();
     });
     const q0 = result.current.currentQuestion!;
-    const wrongCountry = COUNTRIES.find((c) => c.id !== q0.country.id)!;
 
     act(() => {
       result.current.handleDailyHint();
-    });
-    act(() => {
-      result.current.handleDailyClick(dataset.featureByCountryId.get(wrongCountry.id)!);
-    });
-    act(() => {
-      result.current.handleDailyClick(dataset.featureByCountryId.get(wrongCountry.id)!);
     });
     act(() => {
       result.current.handleDailyClick(dataset.featureByCountryId.get(q0.country.id)!);
@@ -312,16 +325,47 @@ describe('useDailySession', () => {
 
     expect(result.current.entries[0]).toMatchObject({
       correct: true,
-      attempts: 3,
+      attempts: 1,
       usedHint: true,
     });
 
     const states = new Map<string, CountryState>();
     result.current.applyDailyGlobeStates(states);
-    expect(states.get(q0.country.id)).toBe('correct3');
+    expect(states.get(q0.country.id)).toBe('correct2');
+
+    // Legacy stored completion with 3rd-try-with-hint still colors as correct3
+    const legacyCountry = COUNTRIES[0];
+    act(() => {
+      result.current.setDailyStore({
+        version: 1,
+        completions: {
+          '2026-12-29': {
+            dateKey: '2026-12-29',
+            score: 40,
+            correctCount: 1,
+            totalCount: 10,
+            elapsedSeconds: 30,
+            completedAt: Date.now(),
+            entries: [
+              {
+                countryId: legacyCountry.id,
+                kind: 'pinpoint',
+                correct: true,
+                attempts: 3,
+                usedHint: true,
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    const legacyStates = new Map<string, CountryState>();
+    result.current.applyDailyGlobeStates(legacyStates);
+    expect(legacyStates.get(legacyCountry.id)).toBe('correct3');
   });
 
-  it('starts a specific shared dateKey when dateKeyOverride is provided and replays that same date', () => {
+  it('starts a specific shared dateKey when dateKeyOverride is provided and does not allow replaying once completed', () => {
     const { ref } = makeGlobeMock();
     const showToast = vi.fn();
     const showCountryFact = vi.fn();
@@ -331,7 +375,7 @@ describe('useDailySession', () => {
     );
 
     act(() => {
-      result.current.startDailySession(false, '2026-12-25');
+      result.current.startDailySession('2026-12-25');
     });
 
     expect(result.current.dateKey).toBe('2026-12-25');
@@ -356,11 +400,11 @@ describe('useDailySession', () => {
     // Today (2026-12-29) is still uncompleted
     expect(result.current.dailyCompletedToday).toBe(false);
 
-    // Practice replay keeps 2026-12-25
+    // Re-opening 2026-12-25 stays on the completed record rather than allowing a replay
     act(() => {
-      result.current.startDailySession(true);
+      result.current.startDailySession('2026-12-25');
     });
     expect(result.current.dateKey).toBe('2026-12-25');
-    expect(result.current.completedRecord).toBeNull();
+    expect(result.current.completedRecord?.dateKey).toBe('2026-12-25');
   });
 });

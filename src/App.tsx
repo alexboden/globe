@@ -472,7 +472,7 @@ export default function App() {
     if (dailyParam !== null) {
       const targetDateKey = parseDailyDateParam(dailyParam);
       setMode('daily');
-      daily.startDailySession(false, targetDateKey ?? undefined);
+      daily.startDailySession(targetDateKey ?? undefined);
       params.delete('daily');
       const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', cleanUrl);
@@ -767,7 +767,7 @@ export default function App() {
       } else if (nextMode === 'borders') {
         borders.startBordersRound(prefs.bordersSubMode, pool);
       } else if (nextMode === 'daily') {
-        daily.startDailySession(false);
+        daily.startDailySession();
       } else if (nextMode === 'learn') {
         setLearnPhase('hub');
         setLearnActiveCluster(null);
@@ -2961,8 +2961,7 @@ export default function App() {
               }
             }}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
-            onReplayPractice={() => daily.startDailySession(true, daily.dateKey)}
-            onPlayToday={() => daily.startDailySession(false)}
+            onPlayToday={() => daily.startDailySession()}
             onNotify={showSettingToast}
           />
         )}

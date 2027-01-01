@@ -36,7 +36,7 @@ function renderDailyHud(overrides: Partial<Parameters<typeof DailyHud>[0]> = {})
       entries={[]}
       score={0}
       attemptsUsed={0}
-      maxAttempts={3}
+      maxAttempts={1}
       hintLevel={0}
       awaitingNext={false}
       wasCorrect={null}
@@ -48,7 +48,6 @@ function renderDailyHud(overrides: Partial<Parameters<typeof DailyHud>[0]> = {})
       onNextQuestion={vi.fn()}
       onRecenter={vi.fn()}
       onFlyToCountry={vi.fn()}
-      onReplayPractice={vi.fn()}
       onPlayToday={onPlayToday}
       onNotify={onNotify}
       {...overrides}
@@ -89,7 +88,10 @@ describe('DailyHud copy link & copy results', () => {
       })),
     };
 
-    const { getByRole, container, onNotify } = renderDailyHud({ completedRecord });
+    const { getByRole, queryByRole, container, onNotify } = renderDailyHud({ completedRecord });
+
+    // No replay button on completed daily summary
+    expect(queryByRole('button', { name: /replay/i })).toBeNull();
 
     // Visual square for 3rd-try-with-hint (index 2) must be sq-hard (orange), not sq-good (yellow)
     const squares = container.querySelectorAll('.daily-squares-row .daily-sq');
@@ -116,5 +118,38 @@ describe('DailyHud copy link & copy results', () => {
     expect(linkText).toMatch(/\?daily=2026-12-29$/);
     expect(linkText).not.toContain('\n');
     expect(onNotify).toHaveBeenCalledWith('Copied daily challenge link to clipboard');
+  });
+
+  it('shows a single-chance indicator instead of multi-strike dots when maxAttempts is 1', () => {
+    const { container, rerender } = renderDailyHud({ currentIndex: 0, maxAttempts: 1 });
+    expect(container.textContent).toContain('1 chance');
+    expect(container.querySelector('.strike-dots')).toBeNull();
+
+    // Identify (index 1) and Flags (index 2) also show the 1 chance prompt
+    rerender(
+      <DailyHud
+        dateKey={dateKey}
+        dailyStreak={3}
+        questions={questions}
+        currentIndex={1}
+        entries={[]}
+        score={0}
+        attemptsUsed={0}
+        maxAttempts={1}
+        hintLevel={0}
+        awaitingNext={false}
+        wasCorrect={null}
+        completedRecord={null}
+        feedback={null}
+        onSubmitText={vi.fn(() => false)}
+        onRequestHint={vi.fn()}
+        onRevealOrSkip={vi.fn()}
+        onNextQuestion={vi.fn()}
+        onRecenter={vi.fn()}
+        onFlyToCountry={vi.fn()}
+        onNotify={vi.fn()}
+      />,
+    );
+    expect(container.textContent).toContain('1 chance');
   });
 });
