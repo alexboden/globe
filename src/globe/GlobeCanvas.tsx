@@ -28,6 +28,7 @@ interface GlobeCanvasProps {
   showLabels?: boolean;
   showWaterLabels?: boolean;
   hideSpoilerWaterLabels?: boolean;
+  transparentGlobe?: boolean;
   autoRotate?: boolean;
   onCountryClick?: (feature: GlobeFeature) => void;
   onHoverChange?: (event: GlobeHoverEvent) => void;
@@ -43,6 +44,7 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
     showLabels = false,
     showWaterLabels = true,
     hideSpoilerWaterLabels = false,
+    transparentGlobe = false,
     autoRotate = false,
     onCountryClick,
     onHoverChange,
@@ -66,6 +68,7 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
     showLabels,
     showWaterLabels,
     hideSpoilerWaterLabels,
+    transparentGlobe,
     autoRotate,
   });
   initialOptionsRef.current = {
@@ -77,6 +80,7 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
     showLabels,
     showWaterLabels,
     hideSpoilerWaterLabels,
+    transparentGlobe,
     autoRotate,
   };
 
@@ -131,6 +135,10 @@ export const GlobeCanvas = forwardRef<GlobeCanvasHandle, GlobeCanvasProps>(funct
   useEffect(() => {
     engineRef.current?.setHideSpoilerWaterLabels(hideSpoilerWaterLabels);
   }, [hideSpoilerWaterLabels]);
+
+  useEffect(() => {
+    engineRef.current?.setTransparentGlobe(transparentGlobe);
+  }, [transparentGlobe]);
 
   useEffect(() => {
     engineRef.current?.setAutoRotate(autoRotate);

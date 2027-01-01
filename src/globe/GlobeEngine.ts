@@ -515,6 +515,7 @@ export interface GlobeEngineInitialOptions {
   showLabels?: boolean;
   showWaterLabels?: boolean;
   hideSpoilerWaterLabels?: boolean;
+  transparentGlobe?: boolean;
   autoRotate?: boolean;
 }
 
@@ -624,6 +625,9 @@ function computeAdaptiveFov(width: number, height: number): number {
 
 /** Shift the globe's optical center downward on mobile/narrow viewports to stay clear of the top HUD */
 function computeVerticalOffsetPx(width: number, height: number): number {
+  if (height < 500) {
+    return Math.round(Math.min(20, Math.max(0, height * 0.03)));
+  }
   if (width <= 640) {
     return Math.round(Math.min(92, Math.max(52, height * 0.088)));
   }
@@ -743,6 +747,7 @@ export class GlobeEngine {
   private showLabels = false;
   private showWaterLabels = true;
   private hideSpoilerWaterLabels = false;
+  private transparentGlobe = false;
 
   // HiDPI 2D cartographic label overlay (frame-locked to WebGL render)
   private labelCanvas: HTMLCanvasElement;
@@ -824,6 +829,9 @@ export class GlobeEngine {
     if (initialOptions.showWaterLabels !== undefined) this.showWaterLabels = initialOptions.showWaterLabels;
     if (initialOptions.hideSpoilerWaterLabels !== undefined) {
       this.hideSpoilerWaterLabels = initialOptions.hideSpoilerWaterLabels;
+    }
+    if (initialOptions.transparentGlobe !== undefined) {
+      this.transparentGlobe = initialOptions.transparentGlobe;
     }
     if (initialOptions.autoRotate !== undefined) this.autoRotate = initialOptions.autoRotate;
     if (initialOptions.countryStates) {
@@ -1033,6 +1041,8 @@ export class GlobeEngine {
     const oceanGeo = new THREE.SphereGeometry(OCEAN_RADIUS, 96, 96);
     this.oceanMaterial = new THREE.ShaderMaterial({
       dithering: true,
+      transparent: false,
+      depthWrite: true,
       uniforms: {
         uDeepColor: { value: new THREE.Color(pal.oceanDeep) },
         uRimColor: { value: new THREE.Color(pal.oceanRim) },
@@ -1051,6 +1061,8 @@ export class GlobeEngine {
         }
       `,
       fragmentShader: `
+        #include <common>
+        #include <dithering_pars_fragment>
         uniform vec3 uDeepColor;
         uniform vec3 uRimColor;
         uniform vec3 uLightDir;
@@ -1079,6 +1091,7 @@ export class GlobeEngine {
     });
     this.oceanMesh = new THREE.Mesh(oceanGeo, this.oceanMaterial);
     this.oceanMesh.renderOrder = RENDER_ORDER.OCEAN;
+    this.oceanMesh.visible = !this.transparentGlobe;
     freezeStaticMatrix(this.oceanMesh);
     this.globeGroup.add(this.oceanMesh);
 
@@ -1422,6 +1435,13 @@ export class GlobeEngine {
     if (this.showMicrostateDots === show) return;
     this.showMicrostateDots = show;
     this.updateMicrostateColors();
+    this.requestRender();
+  }
+
+  public setTransparentGlobe(enabled: boolean): void {
+    if (this.transparentGlobe === enabled) return;
+    this.transparentGlobe = enabled;
+    this.oceanMesh.visible = !enabled;
     this.requestRender();
   }
 

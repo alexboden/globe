@@ -802,8 +802,7 @@ export function LearnHud({
                 {canUndoLastRating && !isCram && (
                   <button
                     type="button"
-                    className="btn btn-ghost"
-                    style={{ padding: 3 }}
+                    className="btn btn-ghost hud-mini-icon-btn"
                     onClick={onUndoLastRating}
                     title="Undo last rating (Z / Ctrl+Z)"
                     aria-label="Undo last rating"
@@ -816,8 +815,7 @@ export function LearnHud({
                   <>
                     <button
                       type="button"
-                      className="btn btn-ghost"
-                      style={{ padding: 3 }}
+                      className="btn btn-ghost hud-mini-icon-btn"
                       onClick={onBuryCurrentCard}
                       title="Bury card until tomorrow (B)"
                       aria-label="Bury card until tomorrow"
@@ -826,8 +824,7 @@ export function LearnHud({
                     </button>
                     <button
                       type="button"
-                      className="btn btn-ghost"
-                      style={{ padding: 3 }}
+                      className="btn btn-ghost hud-mini-icon-btn"
                       onClick={onSuspendCurrentCard}
                       title="Suspend card (exclude from future reviews)"
                       aria-label="Suspend card"
@@ -839,8 +836,7 @@ export function LearnHud({
 
                 <button
                   type="button"
-                  className="btn btn-ghost"
-                  style={{ padding: 3 }}
+                  className="btn btn-ghost hud-mini-icon-btn"
                   onClick={onExitSession}
                   title="Finish & view session summary"
                   aria-label="Exit study session"
@@ -1033,7 +1029,7 @@ export function LearnHud({
                     role="option"
                     aria-selected={idx === selectedSugIdx}
                     className={`suggestion-item ${idx === selectedSugIdx ? 'highlighted' : ''}`}
-                    onMouseDown={(e) => {
+                    onPointerDown={(e) => {
                       e.preventDefault();
                       handleIdentifySubmit(sug.label);
                     }}

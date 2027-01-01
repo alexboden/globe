@@ -190,7 +190,7 @@ export function ExploreHud({
   return (
     <>
       {/* Top-center Search Bar for Explore Atlas */}
-      <div className="prompt-stack" style={{ width: 'min(480px, calc(100vw - 32px))' }}>
+      <div className="prompt-stack explore-search-stack">
         <div
           className="input-dock-card glass-panel hud-interactive"
           style={{ width: '100%', padding: '7px 10px 7px 14px' }}
@@ -199,8 +199,7 @@ export function ExploreHud({
           <input
             ref={searchInputRef}
             type="text"
-            className="geo-input"
-            style={{ fontSize: 14.5 }}
+            className="geo-input explore-search-input"
             value={query}
             onFocus={() => setFocused(true)}
             onBlur={() => setTimeout(() => setFocused(false), 160)}
@@ -251,12 +250,13 @@ export function ExploreHud({
           )}
           <button
             type="button"
-            className="btn"
+            className="btn explore-random-btn"
             onClick={onFlyRandom}
             title="Fly to a random country"
+            aria-label="Fly to a random country"
           >
             <Shuffle size={14} />
-            <span>Random</span>
+            <span className="explore-random-label">Random</span>
           </button>
         </div>
 
@@ -275,11 +275,12 @@ export function ExploreHud({
                 aria-selected={idx === selectedIdx}
                 className={`suggestion-item ${idx === selectedIdx ? 'highlighted' : ''}`}
                 onMouseEnter={() => setSelectedIdx(idx)}
-                onMouseDown={(e) => {
+                onPointerDown={(e) => {
                   e.preventDefault();
                   onSelectEntity(item);
                   setQuery('');
                   setFocused(false);
+                  searchInputRef.current?.blur();
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>

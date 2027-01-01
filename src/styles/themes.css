@@ -655,8 +655,8 @@
 
 @media (max-width: 640px) {
   .settings-trigger-btn {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     justify-content: center;
     border-radius: var(--radius-icon);
@@ -667,10 +667,24 @@
   }
 }
 
+@media (max-width: 640px) and (pointer: coarse) {
+  .settings-trigger-btn {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .settings-trigger-btn {
+    height: 34px;
+    min-height: 34px;
+  }
+}
+
 /* ==================== UNIFIED SETTINGS MODAL ==================== */
 .settings-modal {
   width: min(740px, 100%);
-  max-height: min(88vh, 800px);
+  max-height: min(88dvh, 800px);
 }
 
 .settings-tabs-bar {
@@ -949,6 +963,10 @@
   padding: 10px 11px;
 }
 
+.settings-toggle-grid .settings-toggle-row-wide {
+  grid-column: 1 / -1;
+}
+
 @media (max-width: 640px) {
   .settings-quick-actions,
   .theme-picker-grid,
@@ -958,5 +976,23 @@
 
   .settings-tabs-bar {
     padding: 8px 14px;
+  }
+
+  .settings-tabs-bar .segmented-control {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .settings-tabs-bar .seg-btn {
+    justify-content: center;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .settings-modal {
+    max-height: calc(100dvh - 16px);
   }
 }

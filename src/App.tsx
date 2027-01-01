@@ -56,6 +56,7 @@ import {
 } from './data/countryInfo';
 import { pickRandomCountryFactAsync } from './data/factsLoader';
 import { decodeSharedListParam, type GlobeBackupPayload } from './game/backup';
+import { parseDailyDateParam } from './game/daily';
 import {
   computeCameraForCountries,
   loadCustomLists,
@@ -361,7 +362,9 @@ export default function App() {
     if (!vv) return;
     const updateKbOffset = () => {
       const kbHeight = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-      document.documentElement.style.setProperty('--kb-offset', `${Math.round(kbHeight)}px`);
+      const rounded = Math.round(kbHeight);
+      document.documentElement.style.setProperty('--kb-offset', `${rounded}px`);
+      document.documentElement.dataset.kbOpen = rounded > 100 ? 'true' : 'false';
     };
     updateKbOffset();
     vv.addEventListener('resize', updateKbOffset);
@@ -369,6 +372,7 @@ export default function App() {
     return () => {
       vv.removeEventListener('resize', updateKbOffset);
       vv.removeEventListener('scroll', updateKbOffset);
+      delete document.documentElement.dataset.kbOpen;
     };
   }, []);
 
@@ -461,9 +465,20 @@ export default function App() {
     showCountryFact,
   });
 
-  // Import shared practice list from ?list=... URL parameter on initial mount
+  // Import shared daily challenge (?daily=...) or practice list (?list=...) from URL on initial mount
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const dailyParam = params.get('daily');
+    if (dailyParam !== null) {
+      const targetDateKey = parseDailyDateParam(dailyParam);
+      setMode('daily');
+      daily.startDailySession(false, targetDateKey ?? undefined);
+      params.delete('daily');
+      const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      return;
+    }
+
     const sharedParam = params.get('list');
     if (sharedParam) {
       const decoded = decodeSharedListParam(sharedParam);
@@ -2742,6 +2757,39 @@ export default function App() {
     [daily, showSettingToast],
   );
 
+  const hasBottomDock =
+    (isQuizMode(mode) &&
+      !quizComplete &&
+      currentTarget !== null &&
+      (mode === 'identify' ||
+        (mode === 'capitals' && prefs.capitalsSubMode === 'name-capital') ||
+        (mode === 'flags' && prefs.flagsSubMode === 'name-country'))) ||
+    (mode === 'daily' &&
+      !daily.completedRecord &&
+      daily.currentQuestion !== null &&
+      (daily.currentQuestion.kind === 'identify' ||
+        daily.currentQuestion.kind === 'flags')) ||
+    (mode === 'blitz' && !blitzFinished) ||
+    (mode === 'borders' &&
+      (prefs.bordersSubMode === 'chain'
+        ? borders.chainChallenge !== null
+        : borders.neighborsTarget !== null)) ||
+    (mode === 'learn' &&
+      learnPhase === 'study' &&
+      learnActiveItem?.direction === 'identify' &&
+      !learnAwaitingRating);
+
+  const hudSheetKind: 'none' | 'explore' | 'hub' | 'summary' =
+    mode === 'explore' && exploreEntity !== null
+      ? 'explore'
+      : mode === 'learn' && learnPhase === 'hub'
+        ? 'hub'
+        : (isQuizMode(mode) && quizComplete) ||
+            (mode === 'daily' && Boolean(daily.completedRecord)) ||
+            (mode === 'learn' && learnPhase === 'complete')
+          ? 'summary'
+          : 'none';
+
   return (
     <main
       className={`app-shell theme-${prefs.theme}${prefs.colorblindMode ? ' colorblind-mode' : ''}`}
@@ -2757,6 +2805,7 @@ export default function App() {
         showMicrostateDots={prefs.showMicrostateDots}
         showLabels={mode === 'explore' && prefs.exploreLabelsEnabled}
         showWaterLabels={prefs.showWaterLabels}
+        transparentGlobe={prefs.transparentGlobe}
         hideSpoilerWaterLabels={
           isQuizMode(mode) ||
           mode === 'blitz' ||
@@ -2769,7 +2818,11 @@ export default function App() {
       />
 
       {/* Floating Cartographic HUD */}
-      <div className="hud-layer">
+      <div
+        className="hud-layer"
+        data-has-dock={hasBottomDock ? 'true' : 'false'}
+        data-sheet-kind={hudSheetKind}
+      >
         <TopBar
           mode={mode}
           onModeChange={handleModeChange}
@@ -2908,7 +2961,8 @@ export default function App() {
               }
             }}
             onFlyToCountry={(id) => globeRef.current?.flyToCountry(id, 720)}
-            onReplayPractice={() => daily.startDailySession(true)}
+            onReplayPractice={() => daily.startDailySession(true, daily.dateKey)}
+            onPlayToday={() => daily.startDailySession(false)}
             onNotify={showSettingToast}
           />
         )}
@@ -2924,6 +2978,7 @@ export default function App() {
             chainRevealed={borders.chainRevealed}
             chainMistakes={borders.chainMistakes}
             onChainUndo={borders.handleChainUndo}
+            onChainBacktrack={borders.handleChainBacktrack}
             onChainHint={borders.handleChainHint}
             onChainReveal={borders.handleChainReveal}
             neighborsTarget={borders.neighborsTarget}
@@ -2936,8 +2991,10 @@ export default function App() {
             onNeighborsReveal={borders.handleNeighborsReveal}
             roundsSolved={borders.roundsSolved}
             feedback={feedback}
+            onSubmitCountry={(value) => borders.handleBordersSubmit(prefs.bordersSubMode, value)}
             onRecenter={() => borders.recenterBorders(prefs.bordersSubMode)}
             onNextChallenge={() => borders.startBordersRound(prefs.bordersSubMode, pool)}
+            onNotifySetting={showSettingToast}
           />
         )}
 
@@ -3336,6 +3393,14 @@ export default function App() {
                 const next = !prefs.exploreLabelsEnabled;
                 updatePref('exploreLabelsEnabled', next);
                 showSettingToast(next ? 'Showing country labels' : 'Hiding country labels');
+              }}
+              transparentGlobe={prefs.transparentGlobe}
+              onToggleTransparentGlobe={() => {
+                const next = !prefs.transparentGlobe;
+                updatePref('transparentGlobe', next);
+                showSettingToast(
+                  next ? 'Transparent globe enabled' : 'Solid opaque globe enabled',
+                );
               }}
               customListsCount={customLists.length}
               usingCustomList={isCustomListSelection(poolSelection)}

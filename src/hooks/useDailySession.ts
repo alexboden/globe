@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   COUNTRY_BY_ID,
-  isCapitalMatch,
   isCountryMatch,
   iso2ToFlag,
   type CountryMeta,
@@ -10,6 +9,7 @@ import {
   generateDailyChallenge,
   getDailyStreak,
   getTodayDateKey,
+  isValidDailyDateKey,
   loadDailyStore,
   recordDailyCompletion,
   type DailyCompletionRecord,
@@ -85,8 +85,9 @@ export function useDailySession({
   scoreRef.current = score;
   currentIndexRef.current = currentIndex;
 
-  const savedToday = dailyStore.completions[sessionDateKey] ?? null;
-  const completedRecord = isPracticeReplay ? replayCompletedRecord : savedToday;
+  const savedForSession = dailyStore.completions[sessionDateKey] ?? null;
+  const dailyCompletedToday = Boolean(dailyStore.completions[getTodayDateKey()]);
+  const completedRecord = isPracticeReplay ? replayCompletedRecord : savedForSession;
   const currentQuestion = questions[currentIndex] ?? null;
 
   const clearTimer = useCallback(() => {
@@ -110,7 +111,7 @@ export function useDailySession({
         window.clearTimeout(frameTimerRef.current);
         frameTimerRef.current = null;
       }
-      if (q.kind === 'identify' || q.kind === 'capitals') {
+      if (q.kind === 'identify') {
         frameTimerRef.current = window.setTimeout(() => {
           frameTimerRef.current = null;
           globeRef.current?.flyToCountry(q.country.id, 780);
@@ -127,9 +128,14 @@ export function useDailySession({
   );
 
   const startDailySession = useCallback(
-    (replay = false) => {
+    (replay = false, dateKeyOverride?: string) => {
       clearTimer();
-      const lockedDateKey = getTodayDateKey();
+      const lockedDateKey =
+        dateKeyOverride && isValidDailyDateKey(dateKeyOverride)
+          ? dateKeyOverride
+          : replay
+            ? sessionDateKey
+            : getTodayDateKey();
       const nextQuestions =
         lockedDateKey === sessionDateKey ? questions : generateDailyChallenge(lockedDateKey);
       setSessionDateKey(lockedDateKey);
@@ -311,10 +317,7 @@ export function useDailySession({
     (rawInput: string): boolean => {
       if (completedRecord || awaitingNext || !currentQuestion) return false;
       const target = currentQuestion.country;
-      const ok =
-        currentQuestion.kind === 'capitals'
-          ? isCapitalMatch(rawInput, target)
-          : isCountryMatch(rawInput, target);
+      const ok = isCountryMatch(rawInput, target);
 
       const nextAttempts = attemptsUsed + 1;
       setAttemptsUsed(nextAttempts);
@@ -322,10 +325,8 @@ export function useDailySession({
       if (ok) {
         showToast(
           'correct',
-          currentQuestion.kind === 'capitals'
-            ? `${target.capital} — Correct!`
-            : `${iso2ToFlag(target.iso2)} ${target.name}!`,
-          currentQuestion.kind === 'capitals' ? `Capital of ${target.name}` : `Capital: ${target.capital}`,
+          `${iso2ToFlag(target.iso2)} ${target.name}!`,
+          `Capital: ${target.capital}`,
           1800,
         );
         resolveDailyQuestion(true, nextAttempts, hintLevel > 0, true);
@@ -333,15 +334,12 @@ export function useDailySession({
       }
 
       if (nextAttempts >= MAX_DAILY_ATTEMPTS) {
-        const revealTitle =
-          currentQuestion.kind === 'capitals'
-            ? target.capital
-            : `${iso2ToFlag(target.iso2)} ${target.name}`;
-        const revealSub =
-          currentQuestion.kind === 'capitals'
-            ? `Capital of ${target.name}`
-            : `Capital: ${target.capital}`;
-        showToast('wrong', `Out of tries — ${revealTitle}`, revealSub, 3000);
+        showToast(
+          'wrong',
+          `Out of tries — ${iso2ToFlag(target.iso2)} ${target.name}`,
+          `Capital: ${target.capital}`,
+          3000,
+        );
         resolveDailyQuestion(false, nextAttempts, hintLevel > 0, false);
       } else {
         sfx.playWrong();
@@ -385,7 +383,7 @@ export function useDailySession({
         else map.set(e.countryId, 'correct3');
       }
       if (!completedRecord && currentQuestion && !awaitingNext) {
-        if (currentQuestion.kind === 'identify' || currentQuestion.kind === 'capitals') {
+        if (currentQuestion.kind === 'identify') {
           map.set(currentQuestion.country.id, 'target');
         }
       }
@@ -399,7 +397,7 @@ export function useDailySession({
       setDailyStore,
       dateKey: sessionDateKey,
       dailyStreak,
-      dailyCompletedToday: Boolean(savedToday),
+      dailyCompletedToday,
       questions,
       currentIndex,
       currentQuestion,
@@ -424,7 +422,7 @@ export function useDailySession({
       dailyStore,
       sessionDateKey,
       dailyStreak,
-      savedToday,
+      dailyCompletedToday,
       questions,
       currentIndex,
       currentQuestion,

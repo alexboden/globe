@@ -212,15 +212,15 @@ export function ListsModal({
       <div ref={modalRef} tabIndex={-1} className="lists-modal glass-panel">
         {/* Modal Header */}
         <div className="lists-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div className="brand-mark" style={{ width: 32, height: 32 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <div className="brand-mark" style={{ width: 32, height: 32, flexShrink: 0 }}>
               <BookmarkPlus size={16} />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <h2 className="lists-modal-title">
                 {isEditorOpen ? (editingId ? 'Edit Practice List' : 'Create Practice List') : 'Practice Lists'}
               </h2>
-              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              <div className="lists-modal-subtitle">
                 {isEditorOpen
                   ? 'Pick countries to practice across Pinpoint, Identify, Capitals, or Name All'
                   : 'Use any saved list as your active country pool in any game mode'}
@@ -228,7 +228,7 @@ export function ListsModal({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {!isEditorOpen && (
               <button
                 type="button"
@@ -317,8 +317,8 @@ export function ListsModal({
                         className={`saved-list-card ${isActive ? 'active' : ''}`}
                       >
                         <div className="saved-list-top">
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <div className="saved-list-head">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                               <strong style={{ fontSize: 15 }}>{list.name}</strong>
                               <span className="stat-pill">{list.countryIds.length} countries</span>
                               {isActive && <span className="stat-pill emerald">Active</span>}
@@ -335,7 +335,7 @@ export function ListsModal({
                             </div>
                           </div>
 
-                          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                          <div className="saved-list-actions">
                             {confirmDeleteId === list.id ? (
                               <>
                                 <button
@@ -606,7 +606,7 @@ export function ListsModal({
                   aria-label="Paste country names"
                   placeholder="Paste country names separated by commas or new lines (e.g. Croatia, Slovenia, Bosnia, Serbia)…"
                 />
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div className="paste-box-footer">
                   <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                     {pasteFeedback ?? 'Aliases & minor typos are matched automatically'}
                   </span>
@@ -671,7 +671,7 @@ export function ListsModal({
                 Back
               </button>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <div className="editor-footer-actions">
                 <button
                   type="button"
                   className="btn"

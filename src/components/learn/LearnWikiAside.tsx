@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, Shuffle, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, Shuffle, Sparkles } from 'lucide-react';
 import type { CountryMeta } from '../../data/countries';
 import type { CountryFact } from '../../data/countryFacts';
 import {
@@ -21,6 +21,7 @@ interface LearnWikiAsideProps {
 
 export function LearnWikiAside({ country, prefetchNextCountry }: LearnWikiAsideProps) {
   const [wikiExpanded, setWikiExpanded] = useState(false);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
   const [wikiState, setWikiState] = useState<{
     countryId: string;
     info: EnrichedCountryInfo;
@@ -33,6 +34,7 @@ export function LearnWikiAside({ country, prefetchNextCountry }: LearnWikiAsideP
 
   useEffect(() => {
     setWikiExpanded(false);
+    setMobileExpanded(false);
     const controller = new AbortController();
     const entity = countryToExploreEntity(country);
     setWikiLoading(true);
@@ -70,9 +72,12 @@ export function LearnWikiAside({ country, prefetchNextCountry }: LearnWikiAsideP
   const stats = COUNTRY_STATS_BY_ISO2[country.iso2.toUpperCase()];
 
   return (
-    <aside className="learn-wiki-aside glass-panel hud-interactive" aria-label="Country overview">
+    <aside
+      className={`learn-wiki-aside glass-panel hud-interactive ${mobileExpanded ? 'mobile-expanded' : 'mobile-collapsed'}`}
+      aria-label="Country overview"
+    >
       <div className="learn-wiki-aside-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: 1 }}>
           <CountryFlag iso2={country.iso2} size="md" />
           <div style={{ minWidth: 0 }}>
             <div className="learn-wiki-aside-title">{country.name}</div>
@@ -81,80 +86,91 @@ export function LearnWikiAside({ country, prefetchNextCountry }: LearnWikiAsideP
             </div>
           </div>
         </div>
+        <button
+          type="button"
+          className="btn btn-ghost learn-wiki-mobile-toggle"
+          aria-expanded={mobileExpanded}
+          onClick={() => setMobileExpanded((v) => !v)}
+        >
+          <span>{mobileExpanded ? 'Hide' : 'Facts'}</span>
+          {mobileExpanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+        </button>
       </div>
 
-      {(stats?.population || stats?.languages) && (
-        <div className="learn-wiki-meta-row">
-          {stats?.population && (
-            <span className="hint-pill">Pop {formatPopulation(stats.population)}</span>
-          )}
-          {stats?.languages && stats.languages.length > 0 && (
-            <span className="hint-pill">{stats.languages.slice(0, 2).join(', ')}</span>
-          )}
-        </div>
-      )}
-
-      {activeFact && (
-        <div className="inline-fact-block">
-          <div className="inline-fact-top">
-            <span className={`fact-cat-pill cat-${activeFact.category}`}>
-              {FACT_CATEGORY_LABELS[activeFact.category]}
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost fact-icon-btn"
-              onClick={() => {
-                void pickRandomCountryFactAsync(country.iso2, activeFact.text).then((next) => {
-                  if (next) setFactState({ countryId: country.id, fact: next });
-                });
-              }}
-              title="Another fun fact"
-              aria-label="Another fun fact"
-            >
-              <Shuffle size={12} />
-            </button>
+      <div className="learn-wiki-body">
+        {(stats?.population || stats?.languages) && (
+          <div className="learn-wiki-meta-row">
+            {stats?.population && (
+              <span className="hint-pill">Pop {formatPopulation(stats.population)}</span>
+            )}
+            {stats?.languages && stats.languages.length > 0 && (
+              <span className="hint-pill">{stats.languages.slice(0, 2).join(', ')}</span>
+            )}
           </div>
-          <p className="inline-fact-text">
-            <Sparkles size={11} className="fact-sparkle-icon" />
-            {activeFact.text}
-          </p>
-        </div>
-      )}
+        )}
 
-      <div className="learn-wiki-box">
-        {wikiLoading && !extract ? (
-          <div className="skeleton-paragraph" style={{ padding: '2px 0' }}>
-            <span className="skeleton-line" style={{ width: '96%' }} />
-            <span className="skeleton-line" style={{ width: '90%' }} />
-            <span className="skeleton-line" style={{ width: '78%' }} />
-          </div>
-        ) : extract ? (
-          <>
-            <p className={`learn-wiki-text ${wikiExpanded ? 'expanded' : ''}`}>{extract}</p>
-            <div className="learn-wiki-footer">
-              {extract.length > 260 ? (
-                <button
-                  type="button"
-                  className="extract-toggle-btn"
-                  onClick={() => setWikiExpanded((v) => !v)}
-                >
-                  {wikiExpanded ? 'Show less' : 'Read more'}
-                </button>
-              ) : (
-                <span />
-              )}
-              <a
-                href={wikiUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="learn-wiki-link"
+        {activeFact && (
+          <div className="inline-fact-block">
+            <div className="inline-fact-top">
+              <span className={`fact-cat-pill cat-${activeFact.category}`}>
+                {FACT_CATEGORY_LABELS[activeFact.category]}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost fact-icon-btn"
+                onClick={() => {
+                  void pickRandomCountryFactAsync(country.iso2, activeFact.text).then((next) => {
+                    if (next) setFactState({ countryId: country.id, fact: next });
+                  });
+                }}
+                title="Another fun fact"
+                aria-label="Another fun fact"
               >
-                <span>Wikipedia</span>
-                <ExternalLink size={11} />
-              </a>
+                <Shuffle size={12} />
+              </button>
             </div>
-          </>
-        ) : null}
+            <p className="inline-fact-text">
+              <Sparkles size={11} className="fact-sparkle-icon" />
+              {activeFact.text}
+            </p>
+          </div>
+        )}
+
+        <div className="learn-wiki-box">
+          {wikiLoading && !extract ? (
+            <div className="skeleton-paragraph" style={{ padding: '2px 0' }}>
+              <span className="skeleton-line" style={{ width: '96%' }} />
+              <span className="skeleton-line" style={{ width: '90%' }} />
+              <span className="skeleton-line" style={{ width: '78%' }} />
+            </div>
+          ) : extract ? (
+            <>
+              <p className={`learn-wiki-text ${wikiExpanded ? 'expanded' : ''}`}>{extract}</p>
+              <div className="learn-wiki-footer">
+                {extract.length > 260 ? (
+                  <button
+                    type="button"
+                    className="extract-toggle-btn"
+                    onClick={() => setWikiExpanded((v) => !v)}
+                  >
+                    {wikiExpanded ? 'Show less' : 'Read more'}
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <a
+                  href={wikiUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="learn-wiki-link"
+                >
+                  <span>Wikipedia</span>
+                  <ExternalLink size={11} />
+                </a>
+              </div>
+            </>
+          ) : null}
+        </div>
       </div>
     </aside>
   );

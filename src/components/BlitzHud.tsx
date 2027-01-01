@@ -211,7 +211,7 @@ export function BlitzHud({
           )}
 
           <div className="prompt-main-row" style={{ gap: 10 }}>
-            <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
+            <div className="blitz-prompt-hint">
               {finished
                 ? `Finished! You named ${foundIds.size} of ${pool.length} countries. Click any country in the list to fly to it.`
                 : 'Type any country below — exact matches highlight instantly on the 3D globe!'}
@@ -338,7 +338,10 @@ export function BlitzHud({
 
       {/* Collapsible Continent Progress Drawer */}
       {drawerOpen && (
-        <aside className="blitz-drawer glass-panel hud-interactive" aria-label="Continent progress">
+        <aside
+          className={`blitz-drawer glass-panel hud-interactive${finished ? ' is-finished' : ''}`}
+          aria-label="Continent progress"
+        >
           <div className="drawer-header">
             <span className="drawer-title">
               Countries ({foundIds.size}/{pool.length})

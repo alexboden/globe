@@ -10,13 +10,16 @@ interface CountryFlagProps {
   className?: string;
 }
 
-const SIZE_DIMENSIONS: Record<FlagSize, { width: number; height: number; fontSize: number }> = {
-  xs: { width: 18, height: 13, fontSize: 13 },
-  sm: { width: 22, height: 16, fontSize: 15 },
-  md: { width: 30, height: 21, fontSize: 22 },
-  lg: { width: 42, height: 30, fontSize: 28 },
-  hero: { width: 84, height: 58, fontSize: 44 },
+const SIZE_DIMENSIONS: Record<FlagSize, { height: number; ultraWideHeight: number; fontSize: number }> = {
+  xs: { height: 13, ultraWideHeight: 11, fontSize: 13 },
+  sm: { height: 16, ultraWideHeight: 13, fontSize: 15 },
+  md: { height: 20, ultraWideHeight: 17, fontSize: 22 },
+  lg: { height: 28, ultraWideHeight: 23, fontSize: 28 },
+  hero: { height: 54, ultraWideHeight: 44, fontSize: 44 },
 };
+
+const NON_RECTANGULAR_FLAGS = new Set(['np']);
+const ULTRA_WIDE_FLAGS = new Set(['qa']);
 
 /**
  * Crisp cross-platform SVG flag renderer (solves Windows Chrome/Edge rendering Unicode
@@ -60,19 +63,31 @@ export function CountryFlag({ iso2, label, size = 'sm', className = '' }: Countr
 
   const isHighPriority = size === 'hero';
   const loadingMode = size === 'hero' || size === 'lg' ? 'eager' : 'lazy';
+  const isNonRectangular = NON_RECTANGULAR_FLAGS.has(code);
+  const isUltraWide = ULTRA_WIDE_FLAGS.has(code);
+  const height = isUltraWide ? dims.ultraWideHeight : dims.height;
+
+  const classes = [
+    'country-flag-img',
+    `size-${size}`,
+    isNonRectangular ? 'non-rectangular' : '',
+    isUltraWide ? 'ultra-wide' : '',
+    className,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <img
       src={`https://flagcdn.com/${code}.svg`}
       alt={label ? `Flag of ${label}` : ''}
-      width={dims.width}
-      height={dims.height}
+      height={height}
       loading={loadingMode}
       fetchPriority={isHighPriority ? 'high' : undefined}
       decoding="async"
       draggable={false}
       onError={() => setImgFailed(true)}
-      className={`country-flag-img size-${size} ${className}`}
+      className={classes}
     />
   );
 }

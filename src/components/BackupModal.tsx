@@ -8,6 +8,7 @@ import {
   Database,
   Download,
   Eye,
+  Globe,
   GraduationCap,
   MapPin,
   Palette,
@@ -47,6 +48,8 @@ interface BackupModalProps {
   onToggleMicrostateDots: () => void;
   exploreLabelsEnabled: boolean;
   onToggleExploreLabels: () => void;
+  transparentGlobe: boolean;
+  onToggleTransparentGlobe: () => void;
   customListsCount: number;
   usingCustomList: boolean;
   recordsCount: number;
@@ -76,6 +79,8 @@ export function BackupModal({
   onToggleMicrostateDots,
   exploreLabelsEnabled,
   onToggleExploreLabels,
+  transparentGlobe,
+  onToggleTransparentGlobe,
   customListsCount,
   usingCustomList,
   recordsCount,
@@ -461,6 +466,26 @@ export function BackupModal({
                       {showCapitalPins ? 'ON' : 'OFF'}
                     </span>
                   </button>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={transparentGlobe}
+                    className={`settings-toggle-row settings-toggle-row-wide ${transparentGlobe ? 'active' : ''}`}
+                    onClick={onToggleTransparentGlobe}
+                  >
+                    <div className="settings-toggle-copy">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                        <Globe size={14} /> Transparent Globe
+                      </span>
+                      <span className="settings-toggle-desc">
+                        Hide solid ocean sphere to see borders &amp; coastlines on the far side of the world
+                      </span>
+                    </div>
+                    <span className={`toggle-pill ${transparentGlobe ? 'on' : ''}`}>
+                      {transparentGlobe ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
                 </div>
               </div>
 
@@ -581,7 +606,7 @@ export function BackupModal({
                   aria-label="Paste backup JSON"
                   placeholder="Or paste a previously exported Globe backup JSON here to restore…"
                 />
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div className="paste-box-footer">
                   <span
                     role="status"
                     aria-live="polite"

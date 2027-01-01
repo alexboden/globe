@@ -24,6 +24,7 @@ export interface UserPreferences {
   showWaterLabels: boolean;
   showCapitalPins: boolean;
   exploreLabelsEnabled: boolean;
+  transparentGlobe: boolean;
   roundLength: RoundLength;
   capitalsSubMode: CapitalsSubMode;
   flagsSubMode: FlagsSubMode;
@@ -49,6 +50,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   showWaterLabels: true,
   showCapitalPins: true,
   exploreLabelsEnabled: true,
+  transparentGlobe: false,
   roundLength: 10,
   capitalsSubMode: 'name-capital',
   flagsSubMode: 'name-country',
@@ -95,6 +97,10 @@ export function sanitizePreferences(raw: unknown): UserPreferences {
       typeof p.exploreLabelsEnabled === 'boolean'
         ? p.exploreLabelsEnabled
         : DEFAULT_PREFERENCES.exploreLabelsEnabled,
+    transparentGlobe:
+      typeof p.transparentGlobe === 'boolean'
+        ? p.transparentGlobe
+        : DEFAULT_PREFERENCES.transparentGlobe,
     roundLength: isOneOf(p.roundLength, [10, 20, 'all'] as const)
       ? p.roundLength
       : DEFAULT_PREFERENCES.roundLength,

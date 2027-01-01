@@ -239,14 +239,14 @@ export function SummaryModal({
                       {r.country.name}
                     </strong>
                   </span>
-                  <span className="missed-row-cap" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <span className="missed-row-cap">
                     {notFirstTry.length > missed.length && (
                       <span className={`try-badge severity-${severity}`}>
                         {getTryLabel(r)}
                       </span>
                     )}
-                    <span>{r.country.capital}</span>
-                    <MapPin size={13} />
+                    <span className="missed-row-cap-text">{r.country.capital}</span>
+                    <MapPin size={13} style={{ flexShrink: 0 }} />
                   </span>
                 </button>
               );

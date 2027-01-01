@@ -111,12 +111,15 @@ describe('Hint (?) and Reveal (Shift+Enter) keyboard shortcuts', () => {
     expect(onNextQuestion).toHaveBeenCalledTimes(1);
   });
 
-  it('triggers hint on ? and reveal on Shift+Enter in BordersHud', () => {
+  it('triggers hint on ? and reveal on Shift+Enter in BordersHud typing mode without blocking letters', () => {
     const onChainHint = vi.fn();
     const onChainReveal = vi.fn();
+    const onChainUndo = vi.fn();
+    const onRecenter = vi.fn();
     const onNextChallenge = vi.fn();
+    const onSubmitCountry = vi.fn(() => true);
 
-    render(
+    const { container } = render(
       <BordersHud
         subMode="chain"
         onSubModeChange={vi.fn()}
@@ -126,11 +129,11 @@ describe('Hint (?) and Reveal (Shift+Enter) keyboard shortcuts', () => {
           optimalPath: [france.id, germany.id],
           parHops: 1,
         }}
-        chainPath={[france.id]}
+        chainPath={[france.id, germany.id]}
         chainComplete={false}
         chainRevealed={false}
         chainMistakes={0}
-        onChainUndo={vi.fn()}
+        onChainUndo={onChainUndo}
         onChainHint={onChainHint}
         onChainReveal={onChainReveal}
         neighborsTarget={null}
@@ -143,21 +146,51 @@ describe('Hint (?) and Reveal (Shift+Enter) keyboard shortcuts', () => {
         onNeighborsReveal={vi.fn()}
         roundsSolved={0}
         feedback={null}
-        onRecenter={vi.fn()}
+        onSubmitCountry={onSubmitCountry}
+        onRecenter={onRecenter}
         onNextChallenge={onNextChallenge}
       />,
     );
 
+    const input = container.querySelector('input.geo-input') as HTMLInputElement;
+    expect(input).toBeTruthy();
+
     fireEvent.keyDown(window, { key: '?', shiftKey: true });
     expect(onChainHint).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe('');
 
-    fireEvent.keyDown(window, { key: 'Enter', shiftKey: true });
+    // When input is focused, ? and Shift+Enter still trigger hint/reveal without submitting
+    input.focus();
+    const hintEv = new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true });
+    input.dispatchEvent(hintEv);
+    expect(hintEv.defaultPrevented).toBe(true);
+    expect(onChainHint).toHaveBeenCalledTimes(2);
+
+    const revealEv = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(revealEv);
+    expect(revealEv.defaultPrevented).toBe(true);
     expect(onChainReveal).toHaveBeenCalledTimes(1);
+    expect(onSubmitCountry).not.toHaveBeenCalled();
 
-    // Old H / R keys no longer trigger
+    // Bare H / R / C / Z keys do NOT trigger shortcuts (they must be available for typing country names)
     fireEvent.keyDown(window, { code: 'KeyH', key: 'h' });
     fireEvent.keyDown(window, { code: 'KeyR', key: 'r' });
-    expect(onChainHint).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(window, { code: 'KeyC', key: 'c' });
+    fireEvent.keyDown(window, { code: 'KeyZ', key: 'z' });
+    expect(onChainHint).toHaveBeenCalledTimes(2);
     expect(onChainReveal).toHaveBeenCalledTimes(1);
+    expect(onRecenter).not.toHaveBeenCalled();
+    expect(onChainUndo).not.toHaveBeenCalled();
+
+    // Alt+C and Alt+Z trigger recenter and undo
+    fireEvent.keyDown(window, { code: 'KeyC', key: 'c', altKey: true });
+    fireEvent.keyDown(window, { code: 'KeyZ', key: 'z', altKey: true });
+    expect(onRecenter).toHaveBeenCalledTimes(1);
+    expect(onChainUndo).toHaveBeenCalledTimes(1);
   });
 });

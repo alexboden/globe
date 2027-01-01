@@ -1,0 +1,182 @@
+import { cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { COUNTRIES } from '../data/countries';
+import { BlitzHud } from './BlitzHud';
+import { BordersHud } from './BordersHud';
+import { ExploreHud } from './ExploreHud';
+import { LearnWikiAside } from './learn/LearnWikiAside';
+import { QuizHud } from './QuizHud';
+
+afterEach(() => {
+  cleanup();
+});
+
+const france = COUNTRIES.find((c) => c.name === 'France')!;
+const germany = COUNTRIES.find((c) => c.name === 'Germany')!;
+
+describe('Mobile-friendly view behaviors', () => {
+  it('LearnWikiAside toggles mobile collapsed/expanded state and resets when country changes', () => {
+    const { container, getByRole, rerender } = render(<LearnWikiAside country={france} />);
+
+    const aside = container.querySelector('.learn-wiki-aside');
+    expect(aside?.classList.contains('mobile-collapsed')).toBe(true);
+
+    const toggle = getByRole('button', { name: /facts/i });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(toggle);
+    expect(aside?.classList.contains('mobile-expanded')).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Switching country collapses the mobile panel again so the globe stays unobstructed
+    rerender(<LearnWikiAside country={germany} />);
+    expect(aside?.classList.contains('mobile-collapsed')).toBe(true);
+  });
+
+  it('BordersHud stacks route headline and subtext in borders-route-copy and renders typing dock', () => {
+    const onSubmitCountry = vi.fn(() => true);
+    const { container, getByRole } = render(
+      <BordersHud
+        subMode="chain"
+        onSubModeChange={vi.fn()}
+        chainChallenge={{
+          start: france,
+          end: germany,
+          optimalPath: [france.id, germany.id],
+          parHops: 1,
+        }}
+        chainPath={[france.id]}
+        chainComplete={false}
+        chainRevealed={false}
+        chainMistakes={0}
+        onChainUndo={vi.fn()}
+        onChainHint={vi.fn()}
+        onChainReveal={vi.fn()}
+        neighborsTarget={null}
+        neighborsExpectedIds={[]}
+        neighborsFoundIds={new Set()}
+        neighborsComplete={false}
+        neighborsRevealed={false}
+        neighborsMistakes={0}
+        onNeighborsHint={vi.fn()}
+        onNeighborsReveal={vi.fn()}
+        roundsSolved={0}
+        feedback={null}
+        onSubmitCountry={onSubmitCountry}
+        onRecenter={vi.fn()}
+        onNextChallenge={vi.fn()}
+      />,
+    );
+
+    const routeCopy = container.querySelector('.prompt-target-wrap > .borders-route-copy');
+    expect(routeCopy).toBeTruthy();
+    expect(routeCopy?.querySelector('.borders-route-headline')).toBeTruthy();
+    expect(routeCopy?.querySelector('.prompt-subtext')).toBeTruthy();
+    expect(container.querySelector('.hint-strip.borders-trail-strip')).toBeTruthy();
+    expect(container.querySelector('.bottom-dock input.geo-input')).toBeTruthy();
+
+    // Autocomplete option submits on pointerDown when Auto is toggled ON
+    fireEvent.click(getByRole('button', { name: /auto off/i }));
+    const input = getByRole('textbox', { name: /type a country bordering france/i });
+    fireEvent.change(input, { target: { value: 'Germ' } });
+
+    const option = getByRole('option', { name: /germany/i });
+    fireEvent.pointerDown(option);
+    expect(onSubmitCountry).toHaveBeenCalledWith('Germany');
+  });
+
+  it('ExploreHud uses responsive class instead of inline width and selects suggestion on pointerDown', () => {
+    const onSelectEntity = vi.fn();
+    const { container, getByRole } = render(
+      <ExploreHud
+        selectedEntity={null}
+        customLists={[]}
+        onToggleCountryInList={vi.fn()}
+        onCreateListWithCountry={vi.fn()}
+        onSelectEntity={onSelectEntity}
+        onSelectCountryById={vi.fn()}
+        onFlyRandom={vi.fn()}
+        getAreaKm2ForKey={() => undefined}
+      />,
+    );
+
+    const searchStack = container.querySelector('.prompt-stack.explore-search-stack') as HTMLElement;
+    expect(searchStack).toBeTruthy();
+    expect(searchStack.style.width).toBe('');
+
+    const input = getByRole('textbox', { name: /search countries/i });
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'France' } });
+
+    const option = getByRole('option', { name: /france/i });
+    fireEvent.pointerDown(option);
+    expect(onSelectEntity).toHaveBeenCalledTimes(1);
+    expect(onSelectEntity.mock.calls[0][0].name).toBe('France');
+  });
+
+  it('BlitzHud applies is-finished class on progress drawer when session finishes', () => {
+    const { container } = render(
+      <BlitzHud
+        pool={[france, germany]}
+        foundIds={new Set([france.id])}
+        duration={0}
+        onDurationChange={vi.fn()}
+        elapsedSeconds={12}
+        finished={true}
+        autoPan={false}
+        onToggleAutoPan={vi.fn()}
+        feedback={null}
+        onInputChange={() => 'none'}
+        onSubmitInput={() => false}
+        onGiveUp={vi.fn()}
+        onReset={vi.fn()}
+        onFlyToCountry={vi.fn()}
+        onSaveAsList={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('.blitz-drawer.is-finished')).toBeTruthy();
+    expect(container.querySelector('.bottom-dock')).toBeNull();
+  });
+
+  it('QuizHud submits autocomplete suggestion on pointerDown for touch reliability', () => {
+    const onSubmitText = vi.fn(() => true);
+    const { getByRole } = render(
+      <QuizHud
+        mode="identify"
+        capitalsSubMode="name-capital"
+        flagsSubMode="name-country"
+        onCapitalsSubModeChange={vi.fn()}
+        onFlagsSubModeChange={vi.fn()}
+        roundLength={10}
+        onRoundLengthChange={vi.fn()}
+        pool={[france, germany]}
+        currentTarget={france}
+        questionIndex={0}
+        totalQuestions={2}
+        score={0}
+        streak={0}
+        attemptsUsed={0}
+        maxAttempts={3}
+        hintLevel={0}
+        awaitingNext={false}
+        wasCorrect={null}
+        feedback={null}
+        onSubmitText={onSubmitText}
+        onRequestHint={vi.fn()}
+        onRevealOrSkip={vi.fn()}
+        onNextQuestion={vi.fn()}
+        onRecenter={vi.fn()}
+        onRestart={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(getByRole('button', { name: /auto off/i }));
+    const input = getByRole('textbox', { name: /country name/i });
+    fireEvent.change(input, { target: { value: 'Fran' } });
+
+    const option = getByRole('option', { name: /france/i });
+    fireEvent.pointerDown(option);
+    expect(onSubmitText).toHaveBeenCalledWith('France');
+  });
+});

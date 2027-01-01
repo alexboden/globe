@@ -580,7 +580,7 @@ export function QuizHud({
                   role="option"
                   aria-selected={idx === selectedSugIdx}
                   className={`suggestion-item ${idx === selectedSugIdx ? 'highlighted' : ''}`}
-                  onMouseDown={(e) => {
+                  onPointerDown={(e) => {
                     e.preventDefault();
                     handleSubmit(sug.label);
                   }}
@@ -644,11 +644,9 @@ export function QuizHud({
 
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-ghost auto-toggle-btn"
               aria-pressed={showSuggestions}
               style={{
-                fontSize: 11.5,
-                padding: '5px 9px',
                 color: showSuggestions ? 'var(--accent-gold)' : 'var(--text-muted)',
               }}
               onClick={() => {

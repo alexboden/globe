@@ -4,7 +4,8 @@ import { formatTime } from './types';
 
 export const DAILY_STORAGE_KEY = 'meridian_daily_v1';
 
-export type DailyQuestionKind = 'pinpoint' | 'identify' | 'capitals' | 'flags';
+export type DailyQuestionKind = 'pinpoint' | 'identify' | 'flags';
+export type DailyResultKind = DailyQuestionKind | 'capitals';
 
 export interface DailyQuestion {
   index: number;
@@ -14,7 +15,7 @@ export interface DailyQuestion {
 
 export interface DailyResultEntry {
   countryId: string;
-  kind: DailyQuestionKind;
+  kind: DailyResultKind;
   correct: boolean;
   attempts: number;
   usedHint: boolean;
@@ -55,18 +56,68 @@ export function createSeededRng(seedStr: string): () => number {
 const DAILY_KIND_SEQUENCE: DailyQuestionKind[] = [
   'pinpoint',
   'identify',
-  'capitals',
   'flags',
   'pinpoint',
   'identify',
-  'capitals',
   'flags',
   'pinpoint',
   'identify',
+  'flags',
+  'pinpoint',
 ];
+
+const DAILY_DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 export function getTodayDateKey(now = Date.now()): string {
   return formatLocalDateKey(now);
+}
+
+export function isValidDailyDateKey(value: string): boolean {
+  const match = DAILY_DATE_KEY_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+  return (
+    d.getFullYear() === year &&
+    d.getMonth() === month - 1 &&
+    d.getDate() === day
+  );
+}
+
+/** Parse a `?daily=...` query param into a YYYY-MM-DD key, or null if absent. */
+export function parseDailyDateParam(param: string | null, now = Date.now()): string | null {
+  if (param === null) return null;
+  const trimmed = param.trim();
+  if (isValidDailyDateKey(trimmed)) return trimmed;
+  return getTodayDateKey(now);
+}
+
+export function buildShareableDailyUrl(dateKey: string, baseUrl?: string): string {
+  const origin =
+    baseUrl ??
+    (typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'https://globe.app/');
+  const sep = origin.includes('?') ? '&' : '?';
+  return `${origin}${sep}daily=${encodeURIComponent(dateKey)}`;
+}
+
+export function formatDailyKindLabel(kind: DailyResultKind): string {
+  switch (kind) {
+    case 'pinpoint':
+      return 'Pinpoint';
+    case 'identify':
+      return 'Identify';
+    case 'flags':
+      return 'Flag';
+    case 'capitals':
+      return 'Capital';
+  }
 }
 
 /** Deterministically build the 10-question Daily Challenge for a given YYYY-MM-DD key */
@@ -86,7 +137,10 @@ export function generateDailyChallenge(dateKey: string): DailyQuestion[] {
   }));
 }
 
-export function buildDailyShareText(record: DailyCompletionRecord): string {
+export function buildDailyShareText(
+  record: DailyCompletionRecord,
+  shareUrl?: string,
+): string {
   const squares = record.entries
     .map((e) => {
       if (!e.correct) return '🟥';
@@ -96,10 +150,13 @@ export function buildDailyShareText(record: DailyCompletionRecord): string {
     })
     .join('');
 
+  const url = shareUrl ?? buildShareableDailyUrl(record.dateKey);
+
   return [
     `🌍 Globe Daily · ${record.dateKey}`,
     `${record.correctCount}/${record.totalCount} · ${record.score} pts · ${formatTime(record.elapsedSeconds)}`,
     squares,
+    url,
   ].join('\n');
 }
 

@@ -89,13 +89,7 @@ describe('useBordersSession', () => {
     const showToast = vi.fn();
     const showCountryFact = vi.fn();
 
-    // Custom pool forming a detour from France ('250') to Italy ('380') via Germany ('276') -> Austria ('040') -> Italy ('380')?
-    // Wait: France borders Italy directly (1 hop), so pick Spain ('724') -> Italy ('380') WITHOUT France ('250')? No, Spain only borders PT, FR, AD.
-    // Better: Germany ('276') -> Italy ('380') where global shortest is DE -> AT -> IT (2 hops) or DE -> CH -> IT (2 hops),
-    // while pool excludes BOTH Austria ('040') and Switzerland ('756') and uses DE -> FR -> IT (2 hops), or
-    // even sharper: Poland ('616') -> Italy ('380'):
-    // Global shortest: PL -> CZ -> AT -> IT (3 hops) or PL -> SK -> HU -> SI -> IT (4 hops).
-    // Pool excludes Czechia ('203') & Austria ('040') and includes PL ('616'), DE ('276'), FR ('250'), IT ('380') (3 hops: PL->DE->FR->IT)!
+    // Pool excludes Czechia ('203') & Austria ('040') and includes PL ('616'), DE ('276'), FR ('250'), IT ('380') (3 hops: PL->DE->FR->IT)
     const detourPool = ['616', '276', '250', '380'].map((id) => COUNTRY_BY_ID[id]);
     const detourIds = new Set(detourPool.map((c) => c.id));
 
@@ -124,8 +118,8 @@ describe('useBordersSession', () => {
     expect(detourIds.has(hintedCountry!.id)).toBe(true);
   });
 
-  it('tracks chain progress, trimming, undo, completion, and memoized return value', () => {
-    const { ref } = makeGlobeMock();
+  it('tracks typed chain progress, backtrack, undo, completion, and memoized return value', () => {
+    const { ref, api } = makeGlobeMock();
     const showToast = vi.fn();
     const showCountryFact = vi.fn();
 
@@ -144,18 +138,52 @@ describe('useBordersSession', () => {
     const ch = result.current.chainChallenge!;
     expect(ch).not.toBeNull();
 
-    // Wrong non-adjacent click increments mistakes
-    act(() => {
-      result.current.handleBordersClick('chain', dataset.featureByCountryId.get('392')!);
-    });
-    expect(result.current.chainMistakes).toBe(1);
-
-    // Step through optimalPath
     const path = ch.optimalPath;
+
+    // Clicking an adjacent country on the globe does NOT advance the chain or spoil its name
+    showToast.mockClear();
     act(() => {
       result.current.handleBordersClick('chain', dataset.featureByCountryId.get(path[1])!);
     });
+    expect(result.current.chainPath).toEqual([path[0]]);
+    expect(result.current.chainMistakes).toBe(0);
+    expect(showToast).toHaveBeenCalledWith(
+      'info',
+      'Type the country name below to guess',
+      undefined,
+      1600,
+    );
+
+    // Unrecognized text does not increment mistakes and returns false
+    let ok = true;
+    act(() => {
+      ok = result.current.handleBordersSubmit('chain', 'NotACountryXYZ');
+    });
+    expect(ok).toBe(false);
+    expect(result.current.chainMistakes).toBe(0);
+
+    // Wrong non-adjacent country increments mistakes, flashes on globe, and returns false
+    act(() => {
+      ok = result.current.handleBordersSubmit('chain', 'Japan');
+    });
+    expect(ok).toBe(false);
+    expect(result.current.chainMistakes).toBe(1);
+    expect(api.flashWrongCountry).toHaveBeenCalledWith('c_392', 700);
+
+    // Typing first valid bordering step advances path
+    act(() => {
+      ok = result.current.handleBordersSubmit('chain', COUNTRY_BY_ID[path[1]].name);
+    });
+    expect(ok).toBe(true);
     expect(result.current.chainPath).toEqual([path[0], path[1]]);
+
+    // Typing an already-visited country does not trim or count a mistake
+    act(() => {
+      ok = result.current.handleBordersSubmit('chain', COUNTRY_BY_ID[path[0]].name);
+    });
+    expect(ok).toBe(true);
+    expect(result.current.chainPath).toEqual([path[0], path[1]]);
+    expect(result.current.chainMistakes).toBe(1);
 
     // Undo steps back to start
     act(() => {
@@ -163,17 +191,31 @@ describe('useBordersSession', () => {
     });
     expect(result.current.chainPath).toEqual([path[0]]);
 
-    // Complete the full route
+    // Step forward twice then backtrack via handleChainBacktrack
+    act(() => {
+      result.current.handleBordersSubmit('chain', COUNTRY_BY_ID[path[1]].name);
+    });
+    act(() => {
+      result.current.handleBordersSubmit('chain', COUNTRY_BY_ID[path[2]].name);
+    });
+    expect(result.current.chainPath).toEqual([path[0], path[1], path[2]]);
+    act(() => {
+      result.current.handleChainBacktrack(0);
+    });
+    expect(result.current.chainPath).toEqual([path[0]]);
+
+    // Complete the full route by typing each step
     for (let i = 1; i < path.length; i++) {
       act(() => {
-        result.current.handleBordersClick('chain', dataset.featureByCountryId.get(path[i])!);
+        ok = result.current.handleBordersSubmit('chain', COUNTRY_BY_ID[path[i]].name);
       });
+      expect(ok).toBe(true);
     }
     expect(result.current.chainComplete).toBe(true);
     expect(result.current.roundsSolved).toBe(1);
   });
 
-  it('handles Find Neighbors mode, hints, reveal states, and unmount timer cleanup', () => {
+  it('handles typed Find Neighbors mode, ignores globe click guesses, and cleans up timers on unmount', () => {
     const { ref, api } = makeGlobeMock();
     const showToast = vi.fn();
     const showCountryFact = vi.fn();
@@ -190,12 +232,49 @@ describe('useBordersSession', () => {
     expect(result.current.neighborsTarget?.id).toBe('020');
     expect(result.current.neighborsExpectedIds.sort()).toEqual(['250', '724']);
 
-    // Find France
+    // Clicking France on the globe does NOT find it or spoil its name
+    showToast.mockClear();
     act(() => {
       result.current.handleBordersClick('neighbors', dataset.featureByCountryId.get('250')!);
     });
+    expect(result.current.neighborsFoundIds.size).toBe(0);
+    expect(showToast).toHaveBeenCalledWith(
+      'info',
+      'Type the country name below to guess',
+      undefined,
+      1600,
+    );
+
+    // Typing target country clears input without mistake
+    let ok = false;
+    act(() => {
+      ok = result.current.handleBordersSubmit('neighbors', 'Andorra');
+    });
+    expect(ok).toBe(true);
+    expect(result.current.neighborsMistakes).toBe(0);
+
+    // Typing a non-neighbor increments mistakes and flashes red
+    act(() => {
+      ok = result.current.handleBordersSubmit('neighbors', 'Germany');
+    });
+    expect(ok).toBe(false);
+    expect(result.current.neighborsMistakes).toBe(1);
+    expect(api.flashWrongCountry).toHaveBeenCalledWith('c_276', 700);
+
+    // Find France by typing (with slight typo tolerance or exact)
+    act(() => {
+      ok = result.current.handleBordersSubmit('neighbors', 'France');
+    });
+    expect(ok).toBe(true);
     expect(result.current.neighborsFoundIds.has('250')).toBe(true);
     expect(result.current.neighborsComplete).toBe(false);
+
+    // Clicking already-found France now shows its info without error
+    showToast.mockClear();
+    act(() => {
+      result.current.handleBordersClick('neighbors', dataset.featureByCountryId.get('250')!);
+    });
+    expect(showToast.mock.calls[0][1]).toContain('France');
 
     // Reveal remaining
     act(() => {

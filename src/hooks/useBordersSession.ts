@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { COUNTRY_BY_ID, type CountryMeta } from '../data/countries';
+import {
+  COUNTRIES,
+  COUNTRY_BY_ID,
+  iso2ToFlag,
+  matchCountryExact,
+  matchCountryFuzzy,
+  type CountryMeta,
+} from '../data/countries';
 import {
   areCountriesAdjacent,
   findShortestBorderPath,
@@ -103,39 +110,43 @@ export function useBordersSession({
     [dataset, globeRef],
   );
 
-  const handleBordersClick = useCallback(
-    (subMode: BordersSubMode, feature: GlobeFeature) => {
-      if (!feature.countryId || !COUNTRY_BY_ID[feature.countryId]) {
-        showToast(
-          'info',
-          feature.territoryNote ?? `${feature.name} (non-sovereign territory)`,
-          undefined,
-          1700,
-        );
-        return;
-      }
-
-      const clickedId = feature.countryId;
-      const clickedMeta = COUNTRY_BY_ID[clickedId];
+  const handleBordersSubmit = useCallback(
+    (subMode: BordersSubMode, rawInput: string): boolean => {
+      const trimmed = rawInput.trim();
+      if (!trimmed) return false;
 
       if (subMode === 'chain') {
-        if (!chainChallenge || chainComplete || chainRevealed) return;
+        if (!chainChallenge || chainComplete || chainRevealed) return false;
         const frontierId = chainPath[chainPath.length - 1];
-        if (!frontierId) return;
+        if (!frontierId) return false;
 
-        if (clickedId === frontierId) return;
-
-        // Clicking an earlier country in the path trims back to it
-        const existingIdx = chainPath.indexOf(clickedId);
-        if (existingIdx !== -1) {
-          setChainPath((prev) => prev.slice(0, existingIdx + 1));
-          return;
+        const matched =
+          matchCountryExact(trimmed, COUNTRIES) ?? matchCountryFuzzy(trimmed, COUNTRIES);
+        if (!matched) {
+          sfx.playWrong();
+          showToast('wrong', 'Country not recognized', 'Check spelling or try another name', 1700);
+          return false;
         }
 
-        if (areCountriesAdjacent(frontierId, clickedId)) {
-          const nextPath = [...chainPath, clickedId];
+        if (matched.id === frontierId) {
+          showToast('info', `You're already at ${matched.name}`, undefined, 1400);
+          return true;
+        }
+
+        if (chainPath.includes(matched.id)) {
+          showToast(
+            'info',
+            `${matched.name} is already in your route`,
+            'Click a trail step or Undo to backtrack',
+            1800,
+          );
+          return true;
+        }
+
+        if (areCountriesAdjacent(frontierId, matched.id)) {
+          const nextPath = [...chainPath, matched.id];
           setChainPath(nextPath);
-          if (clickedId === chainChallenge.end.id) {
+          if (matched.id === chainChallenge.end.id) {
             setChainComplete(true);
             setRoundsSolved((n) => n + 1);
             sfx.playComplete();
@@ -148,31 +159,59 @@ export function useBordersSession({
             showCountryFact(chainChallenge.end);
           } else {
             sfx.playCorrect(nextPath.length - 1);
-            showToast('correct', clickedMeta.name, `Borders ${COUNTRY_BY_ID[frontierId]?.name}`, 1400);
-            globeRef.current?.panToFeatureIfOutOfView(clickedId, 520);
+            showToast(
+              'correct',
+              matched.name,
+              `Borders ${COUNTRY_BY_ID[frontierId]?.name}`,
+              1400,
+            );
+            globeRef.current?.panToFeatureIfOutOfView(matched.id, 520);
           }
-        } else {
-          setChainMistakes((m) => m + 1);
-          globeRef.current?.flashWrongCountry(feature.key, 700);
-          sfx.playWrong();
-          const frontierName = COUNTRY_BY_ID[frontierId]?.name ?? 'current country';
-          showToast('wrong', `${clickedMeta.name} doesn't border ${frontierName}`, undefined, 1900);
+          return true;
         }
-        return;
+
+        setChainMistakes((m) => m + 1);
+        const wrongFeat = dataset.featureByCountryId.get(matched.id);
+        if (wrongFeat) {
+          globeRef.current?.flashWrongCountry(wrongFeat.key, 700);
+        }
+        sfx.playWrong();
+        const frontierName = COUNTRY_BY_ID[frontierId]?.name ?? 'current country';
+        showToast('wrong', `${matched.name} doesn't border ${frontierName}`, undefined, 1900);
+        return false;
       }
 
       // Find Neighbors mode
-      if (!neighborsTarget || neighborsComplete || neighborsRevealed) return;
-      if (clickedId === neighborsTarget.id) return;
-      if (neighborsFoundIds.has(clickedId)) {
-        showToast('info', `${clickedMeta.name} already found!`, undefined, 1200);
-        return;
+      if (!neighborsTarget || neighborsComplete || neighborsRevealed) return false;
+
+      const matched =
+        matchCountryExact(trimmed, COUNTRIES) ?? matchCountryFuzzy(trimmed, COUNTRIES);
+      if (!matched) {
+        sfx.playWrong();
+        showToast('wrong', 'Country not recognized', 'Check spelling or try another name', 1700);
+        return false;
       }
 
-      if (neighborsExpectedIds.includes(clickedId)) {
+      if (matched.id === neighborsTarget.id) {
+        showToast(
+          'info',
+          `${matched.name} is the target country`,
+          'Type its land neighbors',
+          1500,
+        );
+        return true;
+      }
+
+      if (neighborsFoundIds.has(matched.id)) {
+        showToast('info', `${matched.name} already found!`, undefined, 1200);
+        return true;
+      }
+
+      if (neighborsExpectedIds.includes(matched.id)) {
         const nextFound = new Set(neighborsFoundIds);
-        nextFound.add(clickedId);
+        nextFound.add(matched.id);
         setNeighborsFoundIds(nextFound);
+        globeRef.current?.panToFeatureIfOutOfView(matched.id, 520);
         if (nextFound.size >= neighborsExpectedIds.length) {
           setNeighborsComplete(true);
           setRoundsSolved((n) => n + 1);
@@ -188,22 +227,27 @@ export function useBordersSession({
           sfx.playCorrect(nextFound.size);
           showToast(
             'correct',
-            clickedMeta.name,
+            matched.name,
             `${nextFound.size}/${neighborsExpectedIds.length} neighbors found`,
             1500,
           );
         }
-      } else {
-        setNeighborsMistakes((m) => m + 1);
-        globeRef.current?.flashWrongCountry(feature.key, 700);
-        sfx.playWrong();
-        showToast(
-          'wrong',
-          `${clickedMeta.name} doesn't share a land border with ${neighborsTarget.name}`,
-          undefined,
-          1900,
-        );
+        return true;
       }
+
+      setNeighborsMistakes((m) => m + 1);
+      const wrongFeat = dataset.featureByCountryId.get(matched.id);
+      if (wrongFeat) {
+        globeRef.current?.flashWrongCountry(wrongFeat.key, 700);
+      }
+      sfx.playWrong();
+      showToast(
+        'wrong',
+        `${matched.name} doesn't share a land border with ${neighborsTarget.name}`,
+        undefined,
+        1900,
+      );
+      return false;
     },
     [
       chainChallenge,
@@ -215,15 +259,88 @@ export function useBordersSession({
       neighborsFoundIds,
       neighborsComplete,
       neighborsRevealed,
+      dataset,
       globeRef,
       showToast,
       showCountryFact,
     ],
   );
 
+  // Clicking on the globe never submits guesses in Borders mode — inspect revealed countries only
+  const handleBordersClick = useCallback(
+    (subMode: BordersSubMode, feature: GlobeFeature) => {
+      const clickedId = feature.countryId;
+      const clickedMeta = clickedId ? COUNTRY_BY_ID[clickedId] : undefined;
+
+      if (subMode === 'chain') {
+        if (!chainChallenge) return;
+        const isRevealedCountry =
+          Boolean(clickedId) &&
+          (chainComplete ||
+            chainRevealed ||
+            chainPath.includes(clickedId!) ||
+            clickedId === chainChallenge.end.id);
+        if (isRevealedCountry && clickedMeta) {
+          showToast(
+            'info',
+            `${iso2ToFlag(clickedMeta.iso2)} ${clickedMeta.name}`,
+            `Capital: ${clickedMeta.capital}`,
+            1800,
+          );
+          return;
+        }
+        if (!chainComplete && !chainRevealed) {
+          showToast('info', 'Type the country name below to guess', undefined, 1600);
+        }
+        return;
+      }
+
+      if (!neighborsTarget) return;
+      const isRevealedCountry =
+        Boolean(clickedId) &&
+        (neighborsComplete ||
+          neighborsRevealed ||
+          clickedId === neighborsTarget.id ||
+          neighborsFoundIds.has(clickedId!));
+      if (isRevealedCountry && clickedMeta) {
+        showToast(
+          'info',
+          `${iso2ToFlag(clickedMeta.iso2)} ${clickedMeta.name}`,
+          `Capital: ${clickedMeta.capital}`,
+          1800,
+        );
+        return;
+      }
+      if (!neighborsComplete && !neighborsRevealed) {
+        showToast('info', 'Type the country name below to guess', undefined, 1600);
+      }
+    },
+    [
+      chainChallenge,
+      chainPath,
+      chainComplete,
+      chainRevealed,
+      neighborsTarget,
+      neighborsFoundIds,
+      neighborsComplete,
+      neighborsRevealed,
+      showToast,
+    ],
+  );
+
   const handleChainUndo = useCallback(() => {
     setChainPath((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
   }, []);
+
+  const handleChainBacktrack = useCallback(
+    (index: number) => {
+      if (chainComplete || chainRevealed) return;
+      setChainPath((prev) =>
+        index >= 0 && index < prev.length - 1 ? prev.slice(0, index + 1) : prev,
+      );
+    },
+    [chainComplete, chainRevealed],
+  );
 
   const handleChainHint = useCallback(() => {
     if (!chainChallenge || chainComplete || chainRevealed) return;
@@ -344,8 +461,10 @@ export function useBordersSession({
       neighborsMistakes,
       roundsSolved,
       startBordersRound,
+      handleBordersSubmit,
       handleBordersClick,
       handleChainUndo,
+      handleChainBacktrack,
       handleChainHint,
       handleChainReveal,
       handleNeighborsHint,
@@ -367,8 +486,10 @@ export function useBordersSession({
       neighborsMistakes,
       roundsSolved,
       startBordersRound,
+      handleBordersSubmit,
       handleBordersClick,
       handleChainUndo,
+      handleChainBacktrack,
       handleChainHint,
       handleChainReveal,
       handleNeighborsHint,

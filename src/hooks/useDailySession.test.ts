@@ -110,9 +110,6 @@ describe('useDailySession', () => {
       act(() => {
         if (q.kind === 'pinpoint') {
           result.current.handleDailyClick(dataset.featureByCountryId.get(q.country.id)!);
-        } else if (q.kind === 'capitals') {
-          const ok = result.current.handleDailyTextSubmit(q.country.capital);
-          expect(ok).toBe(true);
         } else {
           const ok = result.current.handleDailyTextSubmit(q.country.name);
           expect(ok).toBe(true);
@@ -226,8 +223,6 @@ describe('useDailySession', () => {
       act(() => {
         if (q.kind === 'pinpoint') {
           result.current.handleDailyClick(dataset.featureByCountryId.get(q.country.id)!);
-        } else if (q.kind === 'capitals') {
-          result.current.handleDailyTextSubmit(q.country.capital);
         } else {
           result.current.handleDailyTextSubmit(q.country.name);
         }
@@ -324,5 +319,48 @@ describe('useDailySession', () => {
     const states = new Map<string, CountryState>();
     result.current.applyDailyGlobeStates(states);
     expect(states.get(q0.country.id)).toBe('correct3');
+  });
+
+  it('starts a specific shared dateKey when dateKeyOverride is provided and replays that same date', () => {
+    const { ref } = makeGlobeMock();
+    const showToast = vi.fn();
+    const showCountryFact = vi.fn();
+
+    const { result } = renderHook(() =>
+      useDailySession({ dataset, globeRef: ref, showToast, showCountryFact }),
+    );
+
+    act(() => {
+      result.current.startDailySession(false, '2026-12-25');
+    });
+
+    expect(result.current.dateKey).toBe('2026-12-25');
+    expect(result.current.dailyCompletedToday).toBe(false);
+
+    // Complete the shared Dec 25 challenge
+    for (let i = 0; i < 10; i++) {
+      const q = result.current.currentQuestion!;
+      act(() => {
+        if (q.kind === 'pinpoint') {
+          result.current.handleDailyClick(dataset.featureByCountryId.get(q.country.id)!);
+        } else {
+          result.current.handleDailyTextSubmit(q.country.name);
+        }
+      });
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+    }
+
+    expect(result.current.completedRecord?.dateKey).toBe('2026-12-25');
+    // Today (2026-12-29) is still uncompleted
+    expect(result.current.dailyCompletedToday).toBe(false);
+
+    // Practice replay keeps 2026-12-25
+    act(() => {
+      result.current.startDailySession(true);
+    });
+    expect(result.current.dateKey).toBe('2026-12-25');
+    expect(result.current.completedRecord).toBeNull();
   });
 });

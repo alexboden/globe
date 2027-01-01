@@ -9,8 +9,8 @@ import {
   Eye,
   Flag,
   Flame,
-  Landmark,
   Lightbulb,
+  Link2,
   LocateFixed,
   MapPin,
   RotateCcw,
@@ -21,6 +21,9 @@ import {
 import { COUNTRIES, COUNTRY_BY_ID, normalizeGeoText } from '../data/countries';
 import {
   buildDailyShareText,
+  buildShareableDailyUrl,
+  formatDailyKindLabel,
+  getTodayDateKey,
   type DailyCompletionRecord,
   type DailyQuestion,
   type DailyResultEntry,
@@ -51,6 +54,7 @@ interface DailyHudProps {
   onRecenter: () => void;
   onFlyToCountry: (countryId: string) => void;
   onReplayPractice: () => void;
+  onPlayToday?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -75,21 +79,74 @@ export function DailyHud({
   onRecenter,
   onFlyToCountry,
   onReplayPractice,
+  onPlayToday,
   onNotify,
 }: DailyHudProps) {
   const [inputValue, setInputValue] = useState('');
   const [shake, setShake] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedResults, setCopiedResults] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [selectedSugIdx, setSelectedSugIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const copiedResultsTimerRef = useRef<number | null>(null);
+  const copiedLinkTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedResultsTimerRef.current !== null) {
+        window.clearTimeout(copiedResultsTimerRef.current);
+      }
+      if (copiedLinkTimerRef.current !== null) {
+        window.clearTimeout(copiedLinkTimerRef.current);
+      }
+    };
+  }, []);
+
+  const activeDateKey = completedRecord?.dateKey ?? dateKey;
+  const dailyShareUrl = buildShareableDailyUrl(activeDateKey);
+
+  const handleCopyLink = () => {
+    void copyTextToClipboard(dailyShareUrl).then((ok) => {
+      if (ok) {
+        setCopiedLink(true);
+        onNotify('Copied daily challenge link to clipboard');
+        if (copiedLinkTimerRef.current !== null) {
+          window.clearTimeout(copiedLinkTimerRef.current);
+        }
+        copiedLinkTimerRef.current = window.setTimeout(() => {
+          copiedLinkTimerRef.current = null;
+          setCopiedLink(false);
+        }, 2000);
+      } else {
+        onNotify('Clipboard unavailable — copy failed');
+      }
+    });
+  };
+
+  const handleCopyResults = (record: DailyCompletionRecord) => {
+    const shareText = buildDailyShareText(record, dailyShareUrl);
+    void copyTextToClipboard(shareText).then((ok) => {
+      if (ok) {
+        setCopiedResults(true);
+        onNotify('Copied daily results & link to clipboard');
+        if (copiedResultsTimerRef.current !== null) {
+          window.clearTimeout(copiedResultsTimerRef.current);
+        }
+        copiedResultsTimerRef.current = window.setTimeout(() => {
+          copiedResultsTimerRef.current = null;
+          setCopiedResults(false);
+        }, 2000);
+      } else {
+        onNotify('Clipboard unavailable — copy failed');
+      }
+    });
+  };
 
   const currentQuestion = questions[currentIndex] ?? null;
   const isTyping =
     currentQuestion !== null &&
-    (currentQuestion.kind === 'identify' ||
-      currentQuestion.kind === 'capitals' ||
-      currentQuestion.kind === 'flags');
+    (currentQuestion.kind === 'identify' || currentQuestion.kind === 'flags');
 
   useEffect(() => {
     setInputValue('');
@@ -173,13 +230,12 @@ export function DailyHud({
     const list: { label: string; sub: string }[] = [];
     const seen = new Set<string>();
     for (const c of COUNTRIES) {
-      const label = currentQuestion.kind === 'capitals' ? c.capital : c.name;
+      const label = c.name;
       const key = normalizeGeoText(label);
       if (seen.has(key)) continue;
       if (
         key.includes(norm) ||
-        (currentQuestion.kind !== 'capitals' &&
-          (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm)))
+        (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm))
       ) {
         seen.add(key);
         list.push({ label, sub: c.continent });
@@ -208,11 +264,11 @@ export function DailyHud({
 
   // ==================== COMPLETED DAILY SUMMARY ====================
   if (completedRecord) {
-    const shareText = buildDailyShareText(completedRecord);
     const pct =
       completedRecord.totalCount > 0
         ? Math.round((completedRecord.correctCount / completedRecord.totalCount) * 100)
         : 0;
+    const isOtherDate = completedRecord.dateKey !== getTodayDateKey();
 
     return (
       <aside className="summary-panel glass-panel hud-interactive" aria-label="Daily challenge summary">
@@ -266,7 +322,7 @@ export function DailyHud({
           </div>
         </div>
 
-        {/* Visual emoji result strip */}
+        {/* Visual emoji result strip & share actions */}
         <div className="daily-share-preview">
           <div className="daily-squares-row">
             {completedRecord.entries.map((entry, idx) => {
@@ -274,31 +330,38 @@ export function DailyHud({
                 ? 'sq-miss'
                 : entry.attempts <= 1 && !entry.usedHint
                   ? 'sq-perfect'
-                  : entry.attempts === 2 || entry.usedHint
+                  : entry.attempts <= 2
                     ? 'sq-good'
                     : 'sq-hard';
-              return <span key={idx} className={`daily-sq ${cls}`} title={`#${idx + 1} ${entry.kind}`} />;
+              return (
+                <span
+                  key={idx}
+                  className={`daily-sq ${cls}`}
+                  title={`#${idx + 1} ${formatDailyKindLabel(entry.kind)}`}
+                />
+              );
             })}
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            style={{ width: '100%' }}
-            onClick={() => {
-              void copyTextToClipboard(shareText).then((ok) => {
-                if (ok) {
-                  setCopied(true);
-                  onNotify('Copied daily result to clipboard');
-                  setTimeout(() => setCopied(false), 2000);
-                } else {
-                  onNotify('Clipboard unavailable — copy failed');
-                }
-              });
-            }}
-          >
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? 'Copied!' : 'Copy Shareable Result'}</span>
-          </button>
+          <div className="daily-share-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ flex: 1 }}
+              onClick={() => handleCopyResults(completedRecord)}
+            >
+              {copiedResults ? <Check size={14} /> : <Copy size={14} />}
+              <span>{copiedResults ? 'Copied Results!' : 'Copy Results'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={handleCopyLink}
+              title="Copy direct link to this daily challenge"
+            >
+              {copiedLink ? <Check size={14} /> : <Link2 size={14} />}
+              <span>{copiedLink ? 'Link Copied!' : 'Copy Link'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="summary-missed-list">
@@ -309,7 +372,7 @@ export function DailyHud({
               ? 'missed'
               : entry.attempts <= 1 && !entry.usedHint
                 ? 'perfect'
-                : entry.attempts === 2 || entry.usedHint
+                : entry.attempts <= 2
                   ? 'second'
                   : 'third';
             return (
@@ -326,8 +389,8 @@ export function DailyHud({
                   </strong>
                 </span>
                 <span className="missed-row-cap" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <span className={`try-badge severity-${severity}`} style={{ textTransform: 'capitalize' }}>
-                    {entry.kind}
+                  <span className={`try-badge severity-${severity}`}>
+                    {formatDailyKindLabel(entry.kind)}
                   </span>
                   <MapPin size={12} />
                 </span>
@@ -341,6 +404,12 @@ export function DailyHud({
             <RotateCcw size={14} />
             <span>Replay Practice Run</span>
           </button>
+          {isOtherDate && onPlayToday && (
+            <button type="button" className="btn btn-primary" onClick={onPlayToday}>
+              <CalendarDays size={14} />
+              <span>Today&apos;s Daily</span>
+            </button>
+          )}
         </div>
       </aside>
     );
@@ -356,23 +425,11 @@ export function DailyHud({
 
   const hints: string[] = [];
   if (hintLevel >= 1) {
-    if (currentQuestion.kind === 'capitals') {
-      hints.push(`Starts with "${target.capital[0]}" (${target.capital.length} chars)`);
-    } else {
-      hints.push(`Region: ${target.subregion} (${target.continent})`);
-    }
+    hints.push(`Region: ${target.subregion} (${target.continent})`);
   }
   if (hintLevel >= 2) {
-    if (currentQuestion.kind === 'capitals') {
-      const reveal = target.capital
-        .split(' ')
-        .map((w) => (w.length <= 2 ? w : `${w.slice(0, 2)}${'•'.repeat(Math.max(1, w.length - 2))}`))
-        .join(' ');
-      hints.push(`Pattern: ${reveal}`);
-    } else {
-      hints.push(`Capital: ${target.capital}`);
-      if (isTyping) hints.push(`Starts with "${target.name[0]}"`);
-    }
+    hints.push(`Capital: ${target.capital}`);
+    if (isTyping) hints.push(`Starts with "${target.name[0]}"`);
   }
 
   return (
@@ -393,11 +450,6 @@ export function DailyHud({
                     <Eye size={11} /> Identify
                   </>
                 )}
-                {currentQuestion.kind === 'capitals' && (
-                  <>
-                    <Landmark size={11} /> Capital
-                  </>
-                )}
                 {currentQuestion.kind === 'flags' && (
                   <>
                     <Flag size={11} /> Flag
@@ -416,6 +468,16 @@ export function DailyHud({
                   <Flame size={11} /> {dailyStreak}d
                 </span>
               )}
+              <button
+                type="button"
+                className="stat-pill daily-copy-link-btn"
+                onClick={handleCopyLink}
+                title="Copy shareable link to this daily challenge"
+                aria-label="Copy daily challenge link"
+              >
+                {copiedLink ? <Check size={11} /> : <Link2 size={11} />}
+                <span>{copiedLink ? 'Copied' : 'Copy Link'}</span>
+              </button>
             </div>
           </div>
 
@@ -460,17 +522,6 @@ export function DailyHud({
                   </>
                 )}
 
-                {currentQuestion.kind === 'capitals' && (
-                  <>
-                    <h1 className="prompt-target-text">{target.name}</h1>
-                    <div className="prompt-subtext">
-                      {awaitingNext
-                        ? `Capital: ${target.capital} · ${target.subregion}`
-                        : `Type the capital city of ${target.name}`}
-                    </div>
-                  </>
-                )}
-
                 {currentQuestion.kind === 'flags' && (
                   <>
                     <h1 className="prompt-target-text">
@@ -487,7 +538,7 @@ export function DailyHud({
             </div>
 
             <div className="prompt-actions">
-              {(currentQuestion.kind === 'identify' || currentQuestion.kind === 'capitals') && (
+              {currentQuestion.kind === 'identify' && (
                 <button
                   type="button"
                   className="btn"
@@ -556,7 +607,7 @@ export function DailyHud({
                     ? 'sq-miss'
                     : e.attempts <= 1 && !e.usedHint
                       ? 'sq-perfect'
-                      : e.attempts === 2 || e.usedHint
+                      : e.attempts <= 2
                         ? 'sq-good'
                         : 'sq-hard';
                 return <span key={idx} className={`daily-sq ${cls}`} />;
@@ -595,7 +646,7 @@ export function DailyHud({
                   role="option"
                   aria-selected={idx === selectedSugIdx}
                   className={`suggestion-item ${idx === selectedSugIdx ? 'highlighted' : ''}`}
-                  onMouseDown={(e) => {
+                  onPointerDown={(e) => {
                     e.preventDefault();
                     handleSubmit(sug.label);
                   }}
@@ -639,30 +690,22 @@ export function DailyHud({
                   }
                 }
               }}
-              aria-label={
-                currentQuestion.kind === 'capitals'
-                  ? `Capital of ${target.name}`
-                  : 'Country name'
-              }
+              aria-label="Country name"
               placeholder={
                 awaitingNext
                   ? wasCorrect
                     ? 'Press Enter for next…'
                     : 'Revealed — press Enter to continue…'
-                  : currentQuestion.kind === 'capitals'
-                    ? `Type the capital of ${target.name}…`
-                    : 'Type the country name…'
+                  : 'Type the country name…'
               }
               autoComplete="off"
               spellCheck={false}
             />
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-ghost auto-toggle-btn"
               aria-pressed={showSuggestions}
               style={{
-                fontSize: 11.5,
-                padding: '5px 9px',
                 color: showSuggestions ? 'var(--accent-gold)' : 'var(--text-muted)',
               }}
               onClick={() => setShowSuggestions((v) => !v)}
