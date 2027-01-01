@@ -57,7 +57,8 @@ function renderDailyHud(overrides: Partial<Parameters<typeof DailyHud>[0]> = {})
 }
 
 describe('DailyHud copy link & copy results', () => {
-  it('copies the shareable daily link from the active challenge header', async () => {
+  it('copies the /daily shareable link from the active challenge header (even when already on /daily)', async () => {
+    window.history.replaceState({}, '', '/daily');
     copyMock.mockResolvedValue(true);
     const { getByRole, onNotify } = renderDailyHud();
 
@@ -66,8 +67,11 @@ describe('DailyHud copy link & copy results', () => {
     await waitFor(() => {
       expect(copyMock).toHaveBeenCalledTimes(1);
     });
-    expect(copyMock.mock.calls[0][0]).toContain(`?daily=${dateKey}`);
+    expect(copyMock.mock.calls[0][0]).toMatch(/\/daily$/);
+    expect(copyMock.mock.calls[0][0]).not.toContain('/daily/daily');
+    expect(copyMock.mock.calls[0][0]).not.toContain('?daily=');
     expect(onNotify).toHaveBeenCalledWith('Copied daily challenge link to clipboard');
+    window.history.replaceState({}, '', '/');
   });
 
   it('copies formatted results with link and standalone link from the completed summary', async () => {
@@ -106,16 +110,18 @@ describe('DailyHud copy link & copy results', () => {
     expect(resultsText).toContain(`Globe Daily · ${dateKey}`);
     expect(resultsText).toContain('9/10 · 1120 pts · 1:14');
     expect(resultsText).toContain('🟩🟩🟧🟩🟥🟩🟩🟩🟩🟩');
-    expect(resultsText).toContain(`?daily=${dateKey}`);
+    expect(resultsText).toMatch(/\/daily$/);
+    expect(resultsText).not.toContain('?daily=');
     expect(onNotify).toHaveBeenCalledWith('Copied daily results & link to clipboard');
 
-    // Copy Link copies only the direct daily URL
+    // Copy Link copies only the direct /daily URL
     fireEvent.click(getByRole('button', { name: 'Copy Link' }));
     await waitFor(() => {
       expect(copyMock).toHaveBeenCalledTimes(2);
     });
     const linkText = copyMock.mock.calls[1][0];
-    expect(linkText).toMatch(/\?daily=2026-12-29$/);
+    expect(linkText).toMatch(/\/daily$/);
+    expect(linkText).not.toContain('?daily=');
     expect(linkText).not.toContain('\n');
     expect(onNotify).toHaveBeenCalledWith('Copied daily challenge link to clipboard');
   });

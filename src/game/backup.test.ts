@@ -102,6 +102,22 @@ describe('shareable list encoding/decoding', () => {
     expect(url).toContain('https://example.com/app?list=');
   });
 
+  it('strips /daily from window pathname when building a shareable list URL', () => {
+    const list = createCustomList('Nordics', ['578', '752']);
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { location: { origin: 'https://example.com', pathname: '/daily' } },
+    });
+    try {
+      const url = buildShareableListUrl(list);
+      expect(url.startsWith('https://example.com/?list=')).toBe(true);
+      expect(url).not.toContain('/daily');
+    } finally {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
+    }
+  });
+
   it('rejects whitespace-only names or empty valid country lists in shared URLs', () => {
     const whitespaceParam = encodeListToShareParam({ name: '   ', countryIds: ['250'] });
     expect(decodeSharedListParam(whitespaceParam)).toBeNull();
