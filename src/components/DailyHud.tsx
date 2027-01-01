@@ -13,7 +13,6 @@ import {
   Link2,
   LocateFixed,
   MapPin,
-  RotateCcw,
   SkipForward,
   Trophy,
   XCircle,
@@ -53,7 +52,6 @@ interface DailyHudProps {
   onNextQuestion: () => void;
   onRecenter: () => void;
   onFlyToCountry: (countryId: string) => void;
-  onReplayPractice: () => void;
   onPlayToday?: () => void;
   onNotify: (msg: string) => void;
 }
@@ -78,7 +76,6 @@ export function DailyHud({
   onNextQuestion,
   onRecenter,
   onFlyToCountry,
-  onReplayPractice,
   onPlayToday,
   onNotify,
 }: DailyHudProps) {
@@ -399,18 +396,14 @@ export function DailyHud({
           })}
         </div>
 
-        <div className="summary-actions">
-          <button type="button" className="btn" style={{ flex: 1 }} onClick={onReplayPractice}>
-            <RotateCcw size={14} />
-            <span>Replay Practice Run</span>
-          </button>
-          {isOtherDate && onPlayToday && (
-            <button type="button" className="btn btn-primary" onClick={onPlayToday}>
+        {isOtherDate && onPlayToday && (
+          <div className="summary-actions">
+            <button type="button" className="btn btn-primary" style={{ flex: 1 }} onClick={onPlayToday}>
               <CalendarDays size={14} />
               <span>Today&apos;s Daily</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </aside>
     );
   }
@@ -494,15 +487,20 @@ export function DailyHud({
                   <>
                     <h1 className="prompt-target-text">{target.name}</h1>
                     <div className="prompt-subtext">
-                      Click this country on the 3D globe
-                      {!awaitingNext && (
+                      {awaitingNext ? (
+                        `Capital: ${target.capital} · ${target.subregion}`
+                      ) : (
                         <>
-                          {' · '}
-                          <span className="strike-dots">
-                            {Array.from({ length: maxAttempts }).map((_, i) => (
-                              <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
-                            ))}
-                          </span>
+                          Click this country on the 3D globe ·{' '}
+                          {maxAttempts === 1 ? (
+                            <span>1 chance</span>
+                          ) : (
+                            <span className="strike-dots">
+                              {Array.from({ length: maxAttempts }).map((_, i) => (
+                                <span key={i} className={`strike-dot ${i < attemptsUsed ? 'used' : ''}`} />
+                              ))}
+                            </span>
+                          )}
                         </>
                       )}
                     </div>
@@ -517,7 +515,9 @@ export function DailyHud({
                     <div className="prompt-subtext">
                       {awaitingNext
                         ? `Capital: ${target.capital} · ${target.subregion}`
-                        : 'Type the country name below'}
+                        : maxAttempts === 1
+                          ? 'Type the country name below · 1 chance'
+                          : 'Type the country name below'}
                     </div>
                   </>
                 )}
@@ -530,7 +530,9 @@ export function DailyHud({
                     <div className="prompt-subtext">
                       {awaitingNext
                         ? `Capital: ${target.capital} · ${target.subregion}`
-                        : 'Type the country name below'}
+                        : maxAttempts === 1
+                          ? 'Type the country name below · 1 chance'
+                          : 'Type the country name below'}
                     </div>
                   </>
                 )}

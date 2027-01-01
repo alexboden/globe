@@ -28,7 +28,7 @@ import {
 } from '../globe/geoData';
 import { sfx } from '../utils/sound';
 
-const MAX_DAILY_ATTEMPTS = 3;
+export const MAX_DAILY_ATTEMPTS = 1;
 
 function dateKeyToMiddayMs(key: string): number {
   const [y, m, d] = key.split('-').map(Number);
@@ -62,7 +62,6 @@ export function useDailySession({
     [dailyStore, sessionDateKey],
   );
 
-  const [isPracticeReplay, setIsPracticeReplay] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [entries, setEntries] = useState<DailyResultEntry[]>([]);
   const [score, setScore] = useState(0);
@@ -71,8 +70,6 @@ export function useDailySession({
   const [hintLevel, setHintLevel] = useState(0);
   const [awaitingNext, setAwaitingNext] = useState(false);
   const [wasCorrect, setWasCorrect] = useState<boolean | null>(null);
-  const [replayCompletedRecord, setReplayCompletedRecord] =
-    useState<DailyCompletionRecord | null>(null);
 
   const startTimeRef = useRef<number>(Date.now());
   const timerRef = useRef<number | null>(null);
@@ -85,9 +82,8 @@ export function useDailySession({
   scoreRef.current = score;
   currentIndexRef.current = currentIndex;
 
-  const savedForSession = dailyStore.completions[sessionDateKey] ?? null;
+  const completedRecord = dailyStore.completions[sessionDateKey] ?? null;
   const dailyCompletedToday = Boolean(dailyStore.completions[getTodayDateKey()]);
-  const completedRecord = isPracticeReplay ? replayCompletedRecord : savedForSession;
   const currentQuestion = questions[currentIndex] ?? null;
 
   const clearTimer = useCallback(() => {
@@ -128,19 +124,15 @@ export function useDailySession({
   );
 
   const startDailySession = useCallback(
-    (replay = false, dateKeyOverride?: string) => {
+    (dateKeyOverride?: string) => {
       clearTimer();
       const lockedDateKey =
         dateKeyOverride && isValidDailyDateKey(dateKeyOverride)
           ? dateKeyOverride
-          : replay
-            ? sessionDateKey
-            : getTodayDateKey();
+          : getTodayDateKey();
       const nextQuestions =
         lockedDateKey === sessionDateKey ? questions : generateDailyChallenge(lockedDateKey);
       setSessionDateKey(lockedDateKey);
-      setIsPracticeReplay(replay);
-      setReplayCompletedRecord(null);
       setCurrentIndex(0);
       currentIndexRef.current = 0;
       setEntries([]);
@@ -153,7 +145,7 @@ export function useDailySession({
       setAwaitingNext(false);
       setWasCorrect(null);
       startTimeRef.current = Date.now();
-      if (replay || !dailyStore.completions[lockedDateKey]) {
+      if (!dailyStore.completions[lockedDateKey]) {
         frameQuestion(0, nextQuestions);
       } else {
         const w = REGION_CAMERA_PRESETS.World;
@@ -179,11 +171,7 @@ export function useDailySession({
           entries: snapshotEntries,
           completedAt: Date.now(),
         };
-        if (isPracticeReplay) {
-          setReplayCompletedRecord(rec);
-        } else {
-          setDailyStore((prev) => recordDailyCompletion(prev, rec));
-        }
+        setDailyStore((prev) => recordDailyCompletion(prev, rec));
         setAwaitingNext(false);
         sfx.playComplete();
         const w = REGION_CAMERA_PRESETS.World;
@@ -199,7 +187,7 @@ export function useDailySession({
       setWasCorrect(null);
       frameQuestion(nextIdx);
     },
-    [clearTimer, questions.length, sessionDateKey, isPracticeReplay, globeRef, frameQuestion],
+    [clearTimer, questions.length, sessionDateKey, globeRef, frameQuestion],
   );
 
   const advanceDaily = useCallback(() => {
@@ -264,7 +252,7 @@ export function useDailySession({
         showToast(
           'info',
           feature.territoryNote ?? `${feature.name} (non-sovereign territory)`,
-          'No strike counted',
+          'No attempt counted',
           2000,
         );
         return;
@@ -280,7 +268,6 @@ export function useDailySession({
         const nextAttempts = attemptsUsed + 1;
         setAttemptsUsed(nextAttempts);
         globeRef.current?.flashWrongCountry(feature.key, 800);
-        sfx.playWrong();
 
         const targetFeat = dataset.featureByCountryId.get(target.id);
         const clickedName = COUNTRY_BY_ID[feature.countryId]?.name ?? feature.name;
@@ -296,6 +283,7 @@ export function useDailySession({
           showToast('wrong', `That was ${clickedName}`, `Revealing ${target.name}`, 3000);
           resolveDailyQuestion(false, nextAttempts, hintLevel > 0, false);
         } else {
+          sfx.playWrong();
           showToast('wrong', `That's ${clickedName}`, hintSub, 2400);
         }
       }
@@ -336,7 +324,9 @@ export function useDailySession({
       if (nextAttempts >= MAX_DAILY_ATTEMPTS) {
         showToast(
           'wrong',
-          `Out of tries — ${iso2ToFlag(target.iso2)} ${target.name}`,
+          MAX_DAILY_ATTEMPTS === 1
+            ? `Not quite — ${iso2ToFlag(target.iso2)} ${target.name}`
+            : `Out of tries — ${iso2ToFlag(target.iso2)} ${target.name}`,
           `Capital: ${target.capital}`,
           3000,
         );
