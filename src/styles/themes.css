@@ -968,6 +968,17 @@
 }
 
 @media (max-width: 640px) {
+  .settings-modal {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    background: var(--app-bg);
+  }
+
   .settings-quick-actions,
   .theme-picker-grid,
   .settings-toggle-grid {
@@ -975,7 +986,7 @@
   }
 
   .settings-tabs-bar {
-    padding: 8px 14px;
+    padding: 10px max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
   }
 
   .settings-tabs-bar .segmented-control {

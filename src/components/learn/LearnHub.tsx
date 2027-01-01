@@ -198,13 +198,17 @@ export function LearnHub({
   const isAllCaughtUp = queueCounts.totalActionable === 0;
 
   return (
-    <aside
-      className={`learn-hub-panel glass-panel hud-interactive ${hubCollapsedMobile ? 'collapsed-mobile' : ''}`}
-      aria-label="Anki FSRS Learn Deck"
-    >
+    <>
+      {!hubCollapsedMobile && (
+        <div className="learn-hub-mobile-backdrop" aria-hidden="true" />
+      )}
+      <aside
+        className={`learn-hub-panel glass-panel hud-interactive ${hubCollapsedMobile ? 'collapsed-mobile' : ''}`}
+        aria-label="Anki FSRS Learn Deck"
+      >
       <div className="learn-hub-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-          <div className="brand-mark" style={{ width: 32, height: 32 }}>
+          <div className="brand-mark" style={{ width: 32, height: 32, flexShrink: 0 }}>
             <GraduationCap size={17} />
           </div>
           <div style={{ minWidth: 0 }}>
@@ -219,12 +223,22 @@ export function LearnHub({
 
         <button
           type="button"
-          className="btn btn-ghost learn-mobile-toggle"
-          style={{ padding: '4px 8px', fontSize: 11.5 }}
+          className="btn learn-mobile-toggle"
+          style={{ padding: '5px 10px', fontSize: 12, flexShrink: 0 }}
           aria-expanded={!hubCollapsedMobile}
           onClick={() => setHubCollapsedMobile((v) => !v)}
         >
-          {hubCollapsedMobile ? 'Expand' : 'Map'}
+          {hubCollapsedMobile ? (
+            <>
+              <ChevronUp size={13} />
+              <span>Deck</span>
+            </>
+          ) : (
+            <>
+              <Globe2 size={13} />
+              <span>Map</span>
+            </>
+          )}
         </button>
       </div>
 
@@ -575,7 +589,15 @@ export function LearnHub({
                     <button
                       type="button"
                       className="learn-cluster-info learn-cluster-info-btn"
-                      onClick={() => onPreviewCluster(cluster)}
+                      onClick={() => {
+                        onPreviewCluster(cluster);
+                        if (
+                          typeof window !== 'undefined' &&
+                          window.matchMedia?.('(max-width: 640px)').matches
+                        ) {
+                          setHubCollapsedMobile(true);
+                        }
+                      }}
                       aria-label={`Preview ${cluster.name} on globe (${solid} of ${st.total} solid)`}
                     >
                       <div className="learn-cluster-name-row">
@@ -674,6 +696,7 @@ export function LearnHub({
           </div>
         </div>
       )}
-    </aside>
+      </aside>
+    </>
   );
 }
