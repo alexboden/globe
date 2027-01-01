@@ -2515,6 +2515,7 @@ export default function App() {
   }, []);
 
   const tooltipContent = useMemo(() => {
+    if (listsModalOpen || recordsModalOpen || settingsModalOpen) return null;
     const feat = hoveredFeature;
     if (!feat) return null;
 
@@ -2643,6 +2644,9 @@ export default function App() {
     nowMs,
     learnAwaitingRating,
     learnActiveItem,
+    listsModalOpen,
+    recordsModalOpen,
+    settingsModalOpen,
   ]);
 
   // Synchronize tooltip position immediately when content appears/changes
@@ -3414,18 +3418,17 @@ export default function App() {
             />
           </Suspense>
         )}
+        {/* Crisp Spoiler-Free Hover Tooltip (inside hud-layer so TopBar menus & modals always sit above it) */}
+        {tooltipContent && (
+          <div ref={tooltipRef} className="globe-tooltip">
+            {tooltipContent.iso2 && <CountryFlag iso2={tooltipContent.iso2} size="xs" />}
+            <span>{tooltipContent.label}</span>
+            {tooltipContent.sub && (
+              <span className="globe-tooltip-sub">· {tooltipContent.sub}</span>
+            )}
+          </div>
+        )}
       </div>
-
-      {/* Crisp Spoiler-Free Hover Tooltip (positioned imperatively via translate3d) */}
-      {tooltipContent && (
-        <div ref={tooltipRef} className="globe-tooltip">
-          {tooltipContent.iso2 && <CountryFlag iso2={tooltipContent.iso2} size="xs" />}
-          <span>{tooltipContent.label}</span>
-          {tooltipContent.sub && (
-            <span className="globe-tooltip-sub">· {tooltipContent.sub}</span>
-          )}
-        </div>
-      )}
     </main>
   );
 }

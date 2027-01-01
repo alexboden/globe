@@ -115,31 +115,70 @@ export function TopBar({
   const activeItem = MODE_ITEMS.find((m) => m.id === mode) ?? MODE_ITEMS[0];
   const ActiveIcon = activeItem.icon;
 
-  // Close active menu on outside pointerdown or Escape (restoring trigger focus on Escape)
+  // Close active menu on outside pointerdown or Escape (restoring trigger focus on Escape).
+  // Registered in capture phase so dismissing a menu by tapping the 3D globe doesn't also
+  // register a globe country guess, and Escape doesn't leak to background HUD listeners.
   useEffect(() => {
     if (!openMenu) return;
     const activeContainer = openMenu === 'mode' ? switcherRef.current : regionSwitcherRef.current;
     const activeTrigger = openMenu === 'mode' ? modeTriggerRef.current : regionTriggerRef.current;
 
     const onPointerDown = (e: PointerEvent) => {
-      if (activeContainer && !activeContainer.contains(e.target as Node)) {
+      const target = e.target as Node | null;
+      if (activeContainer && target && !activeContainer.contains(target)) {
         setOpenMenu(null);
+        if (target instanceof Element && target.closest('.globe-viewport')) {
+          e.stopPropagation();
+        }
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         setOpenMenu(null);
         activeTrigger?.focus();
       }
     };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [openMenu]);
+
+  const focusMenuItem = (container: HTMLDivElement | null, position: 'first' | 'last' | 'active') => {
+    if (!container) return;
+    const items = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"], [role="menuitem"]'),
+    );
+    if (items.length === 0) return;
+    if (position === 'last') {
+      items[items.length - 1]?.focus();
+    } else if (position === 'active') {
+      const checked = items.find((el) => el.getAttribute('aria-checked') === 'true');
+      (checked ?? items[0])?.focus();
+    } else {
+      items[0]?.focus();
+    }
+  };
+
+  const handleTriggerKeyDown = (
+    e: ReactKeyboardEvent<HTMLButtonElement>,
+    menuKind: 'mode' | 'region',
+  ) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const targetPos = e.key === 'ArrowUp' ? 'last' : 'active';
+    const menuRef = menuKind === 'mode' ? modeMenuRef : regionMenuRef;
+    if (openMenu === menuKind) {
+      focusMenuItem(menuRef.current, targetPos);
+    } else {
+      setOpenMenu(menuKind);
+      window.requestAnimationFrame(() => focusMenuItem(menuRef.current, targetPos));
+    }
+  };
 
   const handleMenuListKeyDown = (
     e: ReactKeyboardEvent<HTMLDivElement>,
@@ -183,6 +222,7 @@ export function TopBar({
           type="button"
           className={`mode-switcher-trigger glass-panel ${modeMenuOpen ? 'open' : ''}`}
           onClick={() => setOpenMenu((m) => (m === 'mode' ? null : 'mode'))}
+          onKeyDown={(e) => handleTriggerKeyDown(e, 'mode')}
           aria-haspopup="menu"
           aria-expanded={modeMenuOpen}
           title="Switch game mode"
@@ -263,6 +303,7 @@ export function TopBar({
               usingCustomList ? 'custom-active' : ''
             } ${regionMenuOpen ? 'open' : ''}`}
             onClick={() => setOpenMenu((m) => (m === 'region' ? null : 'region'))}
+            onKeyDown={(e) => handleTriggerKeyDown(e, 'region')}
             aria-haspopup="menu"
             aria-expanded={regionMenuOpen}
             aria-label={`Region or practice list: ${activeRegionLabel} (${activeRegionCount} countries)`}
@@ -410,7 +451,10 @@ export function TopBar({
         <button
           type="button"
           className="settings-trigger-btn glass-panel"
-          onClick={onOpenSettingsModal}
+          onClick={() => {
+            setOpenMenu(null);
+            onOpenSettingsModal();
+          }}
           title="Settings — UI themes, map overlays, practice lists, records & backup"
           aria-label="Open settings"
         >

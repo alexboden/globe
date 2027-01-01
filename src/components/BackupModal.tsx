@@ -149,8 +149,10 @@ export function BackupModal({
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget && (e.pointerType !== 'mouse' || e.button === 0)) {
+          onClose();
+        }
       }}
     >
       <div ref={modalRef} tabIndex={-1} className="lists-modal settings-modal glass-panel">

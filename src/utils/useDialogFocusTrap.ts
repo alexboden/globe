@@ -23,12 +23,14 @@ interface UseDialogFocusTrapOptions {
   active?: boolean;
 }
 
+const activeTrapStack: HTMLElement[] = [];
+
 /**
  * Accessible dialog focus management hook:
  * - Saves `document.activeElement` before moving focus into the dialog.
  * - Focuses the first focusable control on mount (avoiding text inputs on coarse touch devices).
- * - Traps Tab / Shift+Tab cycling within the dialog container.
- * - Handles Escape to invoke `onClose` when provided.
+ * - Traps Tab / Shift+Tab cycling within the topmost active dialog container.
+ * - Handles Escape to invoke `onClose` on the topmost active dialog when provided.
  * - Restores prior focus on unmount.
  */
 export function useDialogFocusTrap(
@@ -43,6 +45,8 @@ export function useDialogFocusTrap(
     if (!active) return;
     const container = containerRef.current;
     if (!container) return;
+
+    activeTrapStack.push(container);
 
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -64,8 +68,12 @@ export function useDialogFocusTrap(
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Only the topmost active modal handles Escape / Tab cycling
+      if (activeTrapStack[activeTrapStack.length - 1] !== container) return;
+
       if (e.key === 'Escape' && onCloseRef.current) {
         e.preventDefault();
+        e.stopPropagation();
         onCloseRef.current();
         return;
       }
@@ -97,6 +105,8 @@ export function useDialogFocusTrap(
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      const idx = activeTrapStack.lastIndexOf(container);
+      if (idx >= 0) activeTrapStack.splice(idx, 1);
       if (previouslyFocused && previouslyFocused.isConnected) {
         previouslyFocused.focus({ preventScroll: true });
       }

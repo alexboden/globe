@@ -205,8 +205,10 @@ export function ListsModal({
       role="dialog"
       aria-modal="true"
       aria-label="Practice Lists"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget && (e.pointerType !== 'mouse' || e.button === 0)) {
+          onClose();
+        }
       }}
     >
       <div ref={modalRef} tabIndex={-1} className="lists-modal glass-panel">

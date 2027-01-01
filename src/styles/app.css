@@ -193,7 +193,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  z-index: 20;
+  z-index: 30;
 }
 
 .brand-chip {
@@ -664,6 +664,7 @@ body,
 
 .prompt-stack.explore-search-stack {
   width: min(480px, calc(100vw - 32px));
+  z-index: 25;
 }
 
 .explore-search-input {
@@ -1063,7 +1064,7 @@ button.hint-pill.clickable:hover {
   left: 50%;
   transform: translateX(-50%);
   width: min(540px, calc(100vw - 32px));
-  z-index: 16;
+  z-index: 19;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1549,7 +1550,7 @@ button.hint-pill.clickable:hover {
   top: 0;
   left: 0;
   pointer-events: none;
-  z-index: 30;
+  z-index: 28;
   padding: 6px 11px;
   border-radius: var(--radius-sm);
   background: var(--surface-tooltip);
