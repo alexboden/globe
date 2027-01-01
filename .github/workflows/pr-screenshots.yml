@@ -1,0 +1,287 @@
+name: PR Screenshots
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Optional PR number to capture and comment screenshots on'
+        required: false
+        type: string
+      scenarios:
+        description: 'Optional comma-separated scenario IDs (blank = all)'
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pr-screenshots-${{ github.event.pull_request.number || github.event.inputs.pr_number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    name: Capture PR Screenshots
+    # Only run on pull requests raised by @alexboden from this repository
+    # (or manual workflow_dispatch triggered by @alexboden).
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.user.login == 'alexboden' &&
+       github.actor == 'alexboden' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.actor == 'alexboden')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Resolve target PR and commits
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PR_NUMBER: ${{ github.event.inputs.pr_number }}
+          PR_NUMBER_EVENT: ${{ github.event.pull_request.number }}
+          HEAD_SHA_EVENT: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA_EVENT: ${{ github.event.pull_request.base.sha }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "pr_number=$PR_NUMBER_EVENT" >> "$GITHUB_OUTPUT"
+            echo "head_sha=$HEAD_SHA_EVENT" >> "$GITHUB_OUTPUT"
+            echo "base_sha=$BASE_SHA_EVENT" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=$HEAD_SHA_EVENT" >> "$GITHUB_OUTPUT"
+          elif [ -n "$INPUT_PR_NUMBER" ]; then
+            if ! [[ "$INPUT_PR_NUMBER" =~ ^[0-9]+$ ]]; then
+              echo "Invalid pr_number input: must be digits only" >&2
+              exit 1
+            fi
+            PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${INPUT_PR_NUMBER}")
+            HEAD_REPO=$(jq -r '.head.repo.full_name // ""' <<< "$PR_JSON")
+            PR_USER=$(jq -r '.user.login // ""' <<< "$PR_JSON")
+            if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ] || [ "$PR_USER" != "alexboden" ]; then
+              echo "Refusing to capture screenshots for external/non-owner PR #${INPUT_PR_NUMBER}" >&2
+              exit 1
+            fi
+            echo "pr_number=$INPUT_PR_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "head_sha=$(jq -r '.head.sha' <<< "$PR_JSON")" >> "$GITHUB_OUTPUT"
+            echo "base_sha=$(jq -r '.base.sha' <<< "$PR_JSON")" >> "$GITHUB_OUTPUT"
+            # Run harness from the workflow's ref so even older PR branches can be captured.
+            echo "checkout_ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          else
+            echo "pr_number=" >> "$GITHUB_OUTPUT"
+            echo "head_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "base_sha=" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout harness commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.checkout_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve Playwright version
+        id: pw
+        run: |
+          PW_VER=$(node -p "require('./node_modules/playwright/package.json').version")
+          echo "version=$PW_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-ms-playwright-${{ steps.pw.outputs.version }}
+
+      - name: Install Chromium and system dependencies
+        run: |
+          npx playwright install-deps chromium
+          npx playwright install chromium
+
+      - name: Build target head bundle
+        env:
+          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
+          CHECKOUT_REF: ${{ steps.meta.outputs.checkout_ref }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/screenshots
+          mkdir -p /tmp/screenshots/out
+
+          if [ "$HEAD_SHA" = "$CHECKOUT_REF" ]; then
+            npm run build
+            cp -r dist /tmp/screenshots/dist-head
+          else
+            HEAD_WORKTREE="/tmp/screenshots/head-repo"
+            rm -rf "$HEAD_WORKTREE"
+            git worktree add --detach "$HEAD_WORKTREE" "$HEAD_SHA"
+            (cd "$HEAD_WORKTREE" && npm ci && npm run build)
+            cp -r "$HEAD_WORKTREE/dist" /tmp/screenshots/dist-head
+            if [ -f "$HEAD_WORKTREE/scripts/screenshots/scenarios.mjs" ]; then
+              cp "$HEAD_WORKTREE/scripts/screenshots/scenarios.mjs" scripts/screenshots/scenarios.mjs
+            fi
+            git worktree remove --force "$HEAD_WORKTREE" || rm -rf "$HEAD_WORKTREE"
+          fi
+
+      - name: Build base branch bundle for before/after comparison
+        id: base_build
+        if: steps.meta.outputs.base_sha != ''
+        env:
+          BASE_SHA: ${{ steps.meta.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          BASE_WORKTREE="/tmp/screenshots/base-repo"
+          rm -rf "$BASE_WORKTREE"
+          if git worktree add --detach "$BASE_WORKTREE" "$BASE_SHA"; then
+            if (cd "$BASE_WORKTREE" && npm ci && npm run build); then
+              cp -r "$BASE_WORKTREE/dist" /tmp/screenshots/dist-base
+              echo "built=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Base build failed; continuing with after-only screenshots." >&2
+              echo "built=false" >> "$GITHUB_OUTPUT"
+            fi
+            git worktree remove --force "$BASE_WORKTREE" || rm -rf "$BASE_WORKTREE"
+          else
+            echo "Could not checkout base commit $BASE_SHA; continuing with after-only screenshots." >&2
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Capture after screenshots (PR head)
+        env:
+          INPUT_SCENARIOS: ${{ github.event.inputs.scenarios }}
+        run: |
+          ARGS=(--dist /tmp/screenshots/dist-head --out-dir /tmp/screenshots/out/after --label after)
+          if [ -n "$INPUT_SCENARIOS" ]; then
+            ARGS+=(--scenarios "$INPUT_SCENARIOS")
+          fi
+          node scripts/capture-screenshots.mjs "${ARGS[@]}"
+
+      - name: Capture before screenshots (base branch)
+        if: steps.base_build.outputs.built == 'true'
+        env:
+          INPUT_SCENARIOS: ${{ github.event.inputs.scenarios }}
+        run: |
+          ARGS=(--dist /tmp/screenshots/dist-base --out-dir /tmp/screenshots/out/before --label before --soft-fail)
+          if [ -n "$INPUT_SCENARIOS" ]; then
+            ARGS+=(--scenarios "$INPUT_SCENARIOS")
+          fi
+          node scripts/capture-screenshots.mjs "${ARGS[@]}"
+
+      - name: Upload screenshots workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-screenshots-${{ steps.meta.outputs.pr_number || github.run_id }}
+          path: /tmp/screenshots/out
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Publish screenshots to pr-assets branch
+        id: publish
+        if: steps.meta.outputs.pr_number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          ASSETS_REPO="/tmp/screenshots/pr-assets"
+          cleanup() { rm -rf "$ASSETS_REPO"; }
+          trap cleanup EXIT
+
+          rm -rf "$ASSETS_REPO"
+          git clone --branch pr-assets --single-branch --depth 1 \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "$ASSETS_REPO"
+
+          cd "$ASSETS_REPO"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          TARGET_DIR="pr-${PR_NUMBER}"
+          SHORT_SHA="${HEAD_SHA:0:7}"
+
+          for attempt in 1 2 3; do
+            git reset --hard origin/pr-assets
+            rm -rf "$TARGET_DIR"
+            mkdir -p "$TARGET_DIR"
+
+            shopt -s nullglob
+            for f in /tmp/screenshots/out/after/*.png /tmp/screenshots/out/before/*.png; do
+              cp "$f" "$TARGET_DIR/"
+            done
+
+            git add -A "$TARGET_DIR"
+            if git diff --cached --quiet; then
+              break
+            fi
+
+            git commit -m "Update PR #${PR_NUMBER} screenshots (${SHORT_SHA})"
+            if git push origin pr-assets; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Failed to push to pr-assets after 3 attempts" >&2
+              exit 1
+            fi
+            git fetch origin pr-assets --depth=1
+          done
+
+          ASSETS_SHA=$(git rev-parse HEAD)
+          echo "assets_sha=$ASSETS_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Post or update sticky PR screenshot comment
+        if: steps.meta.outputs.pr_number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
+          BASE_SHA: ${{ steps.meta.outputs.base_sha }}
+          ASSETS_SHA: ${{ steps.publish.outputs.assets_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          COMMENT_ARGS=(
+            --after /tmp/screenshots/out/after/manifest.json
+            --repo "$GITHUB_REPOSITORY"
+            --assets-ref "$ASSETS_SHA"
+            --asset-dir "pr-${PR_NUMBER}"
+            --head-sha "$HEAD_SHA"
+            --base-sha "$BASE_SHA"
+            --run-url "$RUN_URL"
+            --out /tmp/screenshots/comment.md
+          )
+          if [ -f /tmp/screenshots/out/before/manifest.json ]; then
+            COMMENT_ARGS+=(--before /tmp/screenshots/out/before/manifest.json)
+          fi
+
+          node scripts/screenshots/comment.mjs "${COMMENT_ARGS[@]}"
+
+          EXISTING_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.body | contains("<!-- globe-pr-screenshots -->")) | .id' \
+            | head -n 1)
+
+          if [ -n "$EXISTING_ID" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" \
+              -F body=@/tmp/screenshots/comment.md >/dev/null
+            echo "Updated existing screenshot comment #${EXISTING_ID} on PR #${PR_NUMBER}"
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -F body=@/tmp/screenshots/comment.md >/dev/null
+            echo "Posted new screenshot comment on PR #${PR_NUMBER}"
+          fi
