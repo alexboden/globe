@@ -32,6 +32,7 @@ import {
 } from '../data/countryInfo';
 import type { CountryFact } from '../data/countryFacts';
 import { pickRandomCountryFactAsync } from '../data/factsLoader';
+import { rankSuggestionMatch } from '../utils/keyboard';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
 import { CountryFlag } from './CountryFlag';
 import { FACT_CATEGORY_LABELS } from './FactCard';
@@ -72,6 +73,15 @@ export function ExploreHud({
     fact: CountryFact;
   } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const blurTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+      }
+    };
+  }, []);
 
   useTypeToFocus({
     enabled: true,
@@ -94,34 +104,37 @@ export function ExploreHud({
     const norm = normalizeGeoText(query);
     if (!norm) return [];
 
-    const matches: ExploreEntity[] = [];
+    const buckets: [ExploreEntity[], ExploreEntity[], ExploreEntity[], ExploreEntity[]] = [
+      [],
+      [],
+      [],
+      [],
+    ];
 
     for (const c of COUNTRIES) {
-      if (
-        normalizeGeoText(c.name).includes(norm) ||
-        normalizeGeoText(c.capital).includes(norm) ||
-        (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm))
+      const nameRank = rankSuggestionMatch(norm, c.name, c.aliases);
+      if (nameRank !== null) {
+        buckets[nameRank].push(countryToExploreEntity(c, getAreaKm2ForKey(c.id)));
+      } else if (normalizeGeoText(c.capital).includes(norm)) {
+        const capRank = normalizeGeoText(c.capital).startsWith(norm) ? 2 : 3;
+        buckets[capRank].push(countryToExploreEntity(c, getAreaKm2ForKey(c.id)));
+      }
+    }
+
+    for (const t of territories) {
+      const key = `terr_${t.id}`;
+      const nameRank = rankSuggestionMatch(norm, t.name);
+      if (nameRank !== null) {
+        buckets[nameRank].push(territoryToExploreEntity(t, key, getAreaKm2ForKey(key)));
+      } else if (
+        (t.capital && normalizeGeoText(t.capital).includes(norm)) ||
+        (t.parentLabel && normalizeGeoText(t.parentLabel).includes(norm))
       ) {
-        matches.push(countryToExploreEntity(c, getAreaKm2ForKey(c.id)));
-      }
-      if (matches.length >= 7) break;
-    }
-
-    if (matches.length < 7) {
-      for (const t of territories) {
-        if (
-          normalizeGeoText(t.name).includes(norm) ||
-          (t.capital && normalizeGeoText(t.capital).includes(norm)) ||
-          (t.parentLabel && normalizeGeoText(t.parentLabel).includes(norm))
-        ) {
-          const key = `terr_${t.id}`;
-          matches.push(territoryToExploreEntity(t, key, getAreaKm2ForKey(key)));
-        }
-        if (matches.length >= 7) break;
+        buckets[3].push(territoryToExploreEntity(t, key, getAreaKm2ForKey(key)));
       }
     }
 
-    return matches;
+    return [...buckets[0], ...buckets[1], ...buckets[2], ...buckets[3]].slice(0, 7);
   }, [query, territories, getAreaKm2ForKey]);
 
   const baseInfo = useMemo(
@@ -201,13 +214,33 @@ export function ExploreHud({
             type="text"
             className="geo-input explore-search-input"
             value={query}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setTimeout(() => setFocused(false), 160)}
+            onFocus={() => {
+              if (blurTimerRef.current !== null) {
+                window.clearTimeout(blurTimerRef.current);
+                blurTimerRef.current = null;
+              }
+              setFocused(true);
+            }}
+            onBlur={() => {
+              if (blurTimerRef.current !== null) {
+                window.clearTimeout(blurTimerRef.current);
+              }
+              blurTimerRef.current = window.setTimeout(() => {
+                blurTimerRef.current = null;
+                setFocused(false);
+              }, 160);
+            }}
             onChange={(e) => {
               setQuery(e.target.value);
               setSelectedIdx(0);
             }}
             onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setFocused(false);
+                searchInputRef.current?.blur();
+                return;
+              }
               if (!focused || results.length === 0) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
@@ -224,10 +257,6 @@ export function ExploreHud({
                   setFocused(false);
                   searchInputRef.current?.blur();
                 }
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setFocused(false);
-                searchInputRef.current?.blur();
               }
             }}
             aria-label="Search countries, territories, or capitals"

@@ -21,6 +21,12 @@ import {
 import type { BorderChainChallenge } from '../game/borders';
 import type { BordersSubMode, FeedbackMessage } from '../game/types';
 import { isCoarsePointer } from '../utils/browser';
+import {
+  hasBlockingOverlay,
+  isInteractiveControlTarget,
+  isTextInputTarget,
+  rankSuggestionMatch,
+} from '../utils/keyboard';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
 import { CountryFlag } from './CountryFlag';
 
@@ -150,15 +156,12 @@ export function BordersHud({
   // Unified keyboard shortcuts: ? Hint, Shift+Enter Reveal, ⌥C Recenter, ⌥Z Undo, Enter/Space Next
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || document.querySelector('.modal-backdrop')) return;
-      const inInput =
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement;
+      if (e.isComposing || hasBlockingOverlay()) return;
+      const inInput = isTextInputTarget(e.target);
 
       if (isDone) {
         if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-          if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+          if ((e.key === 'Enter' || e.key === ' ') && !isInteractiveControlTarget(e.target)) {
             e.preventDefault();
             onNextChallenge();
           }
@@ -228,22 +231,22 @@ export function BordersHud({
     if (!showSuggestions || !hasChallenge || isDone) return [];
     const norm = normalizeGeoText(inputValue);
     if (norm.length < 2) return [];
-    const prefixMatches: { label: string; sub: string }[] = [];
-    const substringMatches: { label: string; sub: string }[] = [];
+    const buckets: [{ label: string; sub: string }[], { label: string; sub: string }[], { label: string; sub: string }[]] = [
+      [],
+      [],
+      [],
+    ];
     const seen = new Set<string>();
     for (const c of COUNTRIES) {
       const key = normalizeGeoText(c.name);
       if (seen.has(key)) continue;
-      const aliases = (c.aliases ?? []).map((a) => normalizeGeoText(a));
-      if (key.startsWith(norm) || aliases.some((a) => a.startsWith(norm))) {
+      const rank = rankSuggestionMatch(norm, c.name, c.aliases);
+      if (rank !== null) {
         seen.add(key);
-        prefixMatches.push({ label: c.name, sub: c.continent });
-      } else if (key.includes(norm) || aliases.some((a) => a.includes(norm))) {
-        seen.add(key);
-        substringMatches.push({ label: c.name, sub: c.continent });
+        buckets[rank].push({ label: c.name, sub: c.continent });
       }
     }
-    return [...prefixMatches, ...substringMatches].slice(0, 6);
+    return [...buckets[0], ...buckets[1], ...buckets[2]].slice(0, 6);
   }, [showSuggestions, hasChallenge, isDone, inputValue]);
 
   const handleSubmit = (valueToTest?: string) => {

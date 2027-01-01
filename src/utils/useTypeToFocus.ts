@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { hasBlockingOverlay, isTextInputTarget } from './keyboard';
 
 interface TypeToFocusOptions {
   enabled: boolean;
@@ -31,18 +32,8 @@ export function useTypeToFocus({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
-      if (document.querySelector('.modal-backdrop')) return;
-
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (hasBlockingOverlay()) return;
+      if (isTextInputTarget(e.target)) return;
 
       const input = inputRef.current;
       if (!input || input.disabled) return;

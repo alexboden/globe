@@ -54,6 +54,12 @@ import {
 import type { FeedbackMessage, PoolSelection } from '../game/types';
 import type { WorldGeoDataset } from '../globe/geoData';
 import { isCoarsePointer } from '../utils/browser';
+import {
+  hasBlockingOverlay,
+  isInteractiveControlTarget,
+  isTextInputTarget,
+  rankSuggestionMatch,
+} from '../utils/keyboard';
 import { useTypeToFocus } from '../utils/useTypeToFocus';
 import { CountryFlag } from './CountryFlag';
 import { LearnHub } from './learn/LearnHub';
@@ -229,6 +235,15 @@ export function LearnHud({
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [selectedSugIdx, setSelectedSugIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const blurTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+      }
+    };
+  }, []);
 
   const poolStats = useMemo(
     () => getSrsPoolStats(pool, srsStore, recallStyle, nowMs),
@@ -273,12 +288,19 @@ export function LearnHud({
   useEffect(() => {
     if (phase !== 'preview') return;
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.modal-backdrop')) return;
+      if (hasBlockingOverlay()) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (isTextInputTarget(e.target)) return;
 
       const activeCountry = previewCountries[previewIndex];
-      if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (previewIndex >= previewCountries.length - 1) {
+          onPreviewFinish();
+        } else {
+          onPreviewNext();
+        }
+      } else if ((e.key === 'Enter' || e.key === ' ') && !isInteractiveControlTarget(e.target)) {
         e.preventDefault();
         if (previewIndex >= previewCountries.length - 1) {
           onPreviewFinish();
@@ -314,11 +336,9 @@ export function LearnHud({
     if (phase !== 'study') return;
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || document.querySelector('.modal-backdrop')) return;
-      const inInput =
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement;
+      if (e.isComposing || hasBlockingOverlay()) return;
+      const inInput = isTextInputTarget(e.target);
+      const inInteractive = isInteractiveControlTarget(e.target);
 
       // Undo (Ctrl/Cmd+Z or bare Z when not typing in input)
       if ((e.metaKey || e.ctrlKey) && e.code === 'KeyZ' && canUndoLastRating) {
@@ -333,7 +353,10 @@ export function LearnHud({
           if (e.key === '1') {
             e.preventDefault();
             onCramContinue(true);
-          } else if (e.key === 'Enter' || e.key === ' ' || e.key === '2' || e.key === '3') {
+          } else if (e.key === '2' || e.key === '3') {
+            e.preventDefault();
+            onCramContinue(wasCorrect === false);
+          } else if ((e.key === 'Enter' || e.key === ' ') && !inInteractive) {
             e.preventDefault();
             onCramContinue(wasCorrect === false);
           }
@@ -351,7 +374,7 @@ export function LearnHud({
         } else if (e.key === '4') {
           e.preventDefault();
           onCommitRating(4);
-        } else if (e.key === 'Enter' || (e.key === ' ' && !inInput)) {
+        } else if ((e.key === 'Enter' || e.key === ' ') && !inInteractive) {
           e.preventDefault();
           onCommitRating(suggestedRating);
         } else if (e.code === 'KeyZ' && !inInput && canUndoLastRating) {
@@ -386,7 +409,7 @@ export function LearnHud({
       }
 
       if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-        if (e.key === ' ') {
+        if (e.key === ' ' && !inInteractive) {
           if (!isTypingMode) {
             e.preventDefault();
             onShowAnswer();
@@ -433,24 +456,24 @@ export function LearnHud({
     }
     const norm = normalizeGeoText(inputValue);
     if (norm.length < 2) return [];
-    const list: { label: string; sub: string }[] = [];
+    const buckets: [{ label: string; sub: string }[], { label: string; sub: string }[], { label: string; sub: string }[]] = [
+      [],
+      [],
+      [],
+    ];
     const seen = new Set<string>();
     const searchPool = pool.length >= 10 ? pool : COUNTRIES;
     for (const c of searchPool) {
       const label = learnTrack === 'capitals' ? c.capital : c.name;
       const key = normalizeGeoText(label);
       if (seen.has(key)) continue;
-      if (
-        key.includes(norm) ||
-        (learnTrack !== 'capitals' &&
-          (c.aliases ?? []).some((a) => normalizeGeoText(a).includes(norm)))
-      ) {
+      const rank = rankSuggestionMatch(norm, label, learnTrack !== 'capitals' ? c.aliases : undefined);
+      if (rank !== null) {
         seen.add(key);
-        list.push({ label, sub: c.subregion });
+        buckets[rank].push({ label, sub: c.subregion });
       }
-      if (list.length >= 6) break;
     }
-    return list;
+    return [...buckets[0], ...buckets[1], ...buckets[2]].slice(0, 6);
   }, [
     typingAutocomplete,
     phase,
@@ -1065,9 +1088,21 @@ export function LearnHud({
                   setSelectedSugIdx(0);
                 }}
                 onFocus={() => {
+                  if (blurTimerRef.current !== null) {
+                    window.clearTimeout(blurTimerRef.current);
+                    blurTimerRef.current = null;
+                  }
                   if (typingAutocomplete) setShowSuggestions(true);
                 }}
-                onBlur={() => setTimeout(() => setShowSuggestions(false), 140)}
+                onBlur={() => {
+                  if (blurTimerRef.current !== null) {
+                    window.clearTimeout(blurTimerRef.current);
+                  }
+                  blurTimerRef.current = window.setTimeout(() => {
+                    blurTimerRef.current = null;
+                    setShowSuggestions(false);
+                  }, 140);
+                }}
                 onKeyDown={(e) => {
                   if (suggestions.length > 0) {
                     if (e.key === 'ArrowDown') {

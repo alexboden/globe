@@ -80,7 +80,8 @@ describe('useDailySession', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 11, 29, 14, 0, 0));
+    // 2026-12-29 12:00:00 EST
+    vi.setSystemTime(new Date('2026-12-29T17:00:00Z'));
     window.localStorage.clear();
   });
 
@@ -217,8 +218,9 @@ describe('useDailySession', () => {
     expect(result.current.entries).toHaveLength(2);
   });
 
-  it('locks sessionDateKey across midnight rollover mid-round and updates only on next session', () => {
-    vi.setSystemTime(new Date(2026, 11, 29, 23, 59, 30));
+  it('locks sessionDateKey across Eastern Time midnight rollover mid-round and updates only on next session', () => {
+    // 2026-12-29 23:59:30 EST (04:59:30 UTC on Dec 30)
+    vi.setSystemTime(new Date('2026-12-30T04:59:30Z'));
     const { ref } = makeGlobeMock();
     const showToast = vi.fn();
     const showCountryFact = vi.fn();
@@ -233,9 +235,9 @@ describe('useDailySession', () => {
     expect(result.current.dateKey).toBe('2026-12-29');
     const dec29Ids = result.current.questions.map((q) => q.country.id);
 
-    // Cross midnight mid-round!
+    // Cross midnight Eastern Time mid-round (2026-12-30 00:01:00 EST = 05:01:00 UTC)
     act(() => {
-      vi.setSystemTime(new Date(2026, 11, 30, 0, 1, 0));
+      vi.setSystemTime(new Date('2026-12-30T05:01:00Z'));
     });
 
     // Answer all 10 questions after midnight
