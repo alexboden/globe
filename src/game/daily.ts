@@ -1,8 +1,15 @@
 import { COUNTRIES, type CountryMeta } from '../data/countries';
-import { formatLocalDateKey } from './srs';
 import { formatTime } from './types';
 
 export const DAILY_STORAGE_KEY = 'meridian_daily_v1';
+export const DAILY_TIME_ZONE = 'America/New_York';
+
+const DAILY_DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: DAILY_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
 
 export type DailyQuestionKind = 'pinpoint' | 'identify' | 'flags';
 export type DailyResultKind = DailyQuestionKind | 'capitals';
@@ -68,8 +75,41 @@ const DAILY_KIND_SEQUENCE: DailyQuestionKind[] = [
 
 const DAILY_DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+/** Format a timestamp as YYYY-MM-DD in US Eastern Time (America/New_York, EST/EDT). */
+export function formatEasternDateKey(now = Date.now()): string {
+  const parts = DAILY_DATE_FORMATTER.formatToParts(new Date(now));
+  let year = '';
+  let month = '';
+  let day = '';
+  for (const part of parts) {
+    if (part.type === 'year') year = part.value;
+    else if (part.type === 'month') month = part.value;
+    else if (part.type === 'day') day = part.value;
+  }
+  return `${year}-${month}-${day}`;
+}
+
 export function getTodayDateKey(now = Date.now()): string {
-  return formatLocalDateKey(now);
+  return formatEasternDateKey(now);
+}
+
+/** Convert a YYYY-MM-DD key to midday US Eastern Time (17:00 UTC = 12:00 EST / 13:00 EDT). */
+export function dateKeyToEasternNoonMs(dateKey: string): number {
+  const match = DAILY_DATE_KEY_RE.exec(dateKey);
+  if (!match) return Date.now();
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 17, 0, 0, 0);
+}
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const match = DAILY_DATE_KEY_RE.exec(dateKey);
+  if (!match) return dateKey;
+  const utc = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + deltaDays),
+  );
+  const y = utc.getUTCFullYear();
+  const m = String(utc.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(utc.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function isValidDailyDateKey(value: string): boolean {
@@ -81,15 +121,15 @@ export function isValidDailyDateKey(value: string): boolean {
   if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
     return false;
   }
-  const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+  const d = new Date(Date.UTC(year, month - 1, day, 12, 0, 0, 0));
   return (
-    d.getFullYear() === year &&
-    d.getMonth() === month - 1 &&
-    d.getDate() === day
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
   );
 }
 
-/** Parse a `?daily=...` query param into a YYYY-MM-DD key, or null if absent. */
+/** Parse a legacy `?daily=...` query param into a YYYY-MM-DD key, or null if absent. */
 export function parseDailyDateParam(param: string | null, now = Date.now()): string | null {
   if (param === null) return null;
   const trimmed = param.trim();
@@ -97,14 +137,45 @@ export function parseDailyDateParam(param: string | null, now = Date.now()): str
   return getTodayDateKey(now);
 }
 
-export function buildShareableDailyUrl(dateKey: string, baseUrl?: string): string {
-  const origin =
+/** Whether a URL pathname points to the `/daily` route (supports optional base path & trailing slash). */
+export function isDailyPathname(pathname: string): boolean {
+  return /(?:^|\/)daily\/?$/i.test(pathname);
+}
+
+function getDailyBasePath(pathname: string): string {
+  return pathname
+    .replace(/\/daily\/?$/i, '')
+    .replace(/\/index\.html$/i, '')
+    .replace(/\/+$/, '');
+}
+
+/** Canonical `/daily` pathname preserving any subpath prefix (e.g. `/globe/daily` or `/daily`). */
+export function getDailyPathname(pathname: string): string {
+  return `${getDailyBasePath(pathname)}/daily`;
+}
+
+/** Canonical home pathname with any trailing `/daily` stripped (e.g. `/` or `/globe/`). */
+export function getHomePathname(pathname: string): string {
+  return `${getDailyBasePath(pathname)}/`;
+}
+
+export function buildShareableDailyUrl(baseUrl?: string): string {
+  const raw =
     baseUrl ??
     (typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}`
       : 'https://globe.app/');
-  const sep = origin.includes('?') ? '&' : '?';
-  return `${origin}${sep}daily=${encodeURIComponent(dateKey)}`;
+  try {
+    const parsed = new URL(raw);
+    return `${parsed.origin}${getDailyPathname(parsed.pathname)}`;
+  } catch {
+    const stripped = raw
+      .split(/[?#]/)[0]
+      .replace(/\/daily\/?$/i, '')
+      .replace(/\/index\.html$/i, '')
+      .replace(/\/+$/, '');
+    return `${stripped}/daily`;
+  }
 }
 
 export function formatDailyKindLabel(kind: DailyResultKind): string {
@@ -150,7 +221,7 @@ export function buildDailyShareText(
     })
     .join('');
 
-  const url = shareUrl ?? buildShareableDailyUrl(record.dateKey);
+  const url = shareUrl ?? buildShareableDailyUrl();
 
   return [
     `🌍 Globe Daily · ${record.dateKey}`,
@@ -212,15 +283,11 @@ export function recordDailyCompletion(
 
 export function getDailyStreak(store: DailyStore, now = Date.now()): number {
   const todayKey = getTodayDateKey(now);
-  const cursor = new Date(now);
-  cursor.setHours(12, 0, 0, 0);
-  if (!store.completions[todayKey]) {
-    cursor.setDate(cursor.getDate() - 1);
-  }
+  let cursorKey = store.completions[todayKey] ? todayKey : shiftDateKey(todayKey, -1);
   let streak = 0;
-  while (store.completions[formatLocalDateKey(cursor.getTime())]) {
+  while (store.completions[cursorKey]) {
     streak += 1;
-    cursor.setDate(cursor.getDate() - 1);
+    cursorKey = shiftDateKey(cursorKey, -1);
   }
   return streak;
 }

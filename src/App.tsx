@@ -56,7 +56,12 @@ import {
 } from './data/countryInfo';
 import { pickRandomCountryFactAsync } from './data/factsLoader';
 import { decodeSharedListParam, type GlobeBackupPayload } from './game/backup';
-import { parseDailyDateParam } from './game/daily';
+import {
+  getDailyPathname,
+  getHomePathname,
+  isDailyPathname,
+  parseDailyDateParam,
+} from './game/daily';
 import {
   computeCameraForCountries,
   loadCustomLists,
@@ -201,7 +206,11 @@ export default function App() {
   }, []);
 
   // Global mode, custom lists & modals
-  const [mode, setMode] = useState<GameMode>('learn');
+  const [mode, setMode] = useState<GameMode>(() => {
+    if (typeof window === 'undefined') return 'learn';
+    const params = new URLSearchParams(window.location.search);
+    return isDailyPathname(window.location.pathname) || params.has('daily') ? 'daily' : 'learn';
+  });
   const [customLists, setCustomLists] = useState<CustomList[]>(() => loadCustomLists());
   const customListsRef = useRef(customLists);
   customListsRef.current = customLists;
@@ -463,19 +472,24 @@ export default function App() {
     globeRef,
     showToast,
     showCountryFact,
+    nowMs,
   });
 
-  // Import shared daily challenge (?daily=...) or practice list (?list=...) from URL on initial mount
+  // Handle /daily route, legacy ?daily=... links, or shared practice list (?list=...) on initial mount
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const dailyParam = params.get('daily');
-    if (dailyParam !== null) {
-      const targetDateKey = parseDailyDateParam(dailyParam);
+    if (isDailyPathname(window.location.pathname) || dailyParam !== null) {
+      const targetDateKey = dailyParam !== null ? parseDailyDateParam(dailyParam) : null;
       setMode('daily');
       daily.startDailySession(targetDateKey ?? undefined);
       params.delete('daily');
-      const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, '', cleanUrl);
+      const dailyPath = getDailyPathname(window.location.pathname);
+      const cleanUrl = `${dailyPath}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (currentUrl !== cleanUrl) {
+        window.history.replaceState({ mode: 'daily' }, '', cleanUrl);
+      }
       return;
     }
 
@@ -744,15 +758,24 @@ export default function App() {
     [prefs.learnBurySiblings],
   );
 
-  // Handle Mode switch
-  const handleModeChange = useCallback(
-    (nextMode: GameMode) => {
+  // Handle Mode switch (and sync /daily route in browser history)
+  const applyModeChange = useCallback(
+    (nextMode: GameMode, syncHistory: boolean) => {
       if (nextMode === mode) return;
       clearTimers();
       daily.clearDailyTimer();
       setMode(nextMode);
       setFeedback(null);
       setActiveFact(null);
+
+      if (syncHistory && typeof window !== 'undefined') {
+        const onDailyPath = isDailyPathname(window.location.pathname);
+        if (nextMode === 'daily' && !onDailyPath) {
+          window.history.pushState({ mode: 'daily' }, '', getDailyPathname(window.location.pathname));
+        } else if (nextMode !== 'daily' && onDailyPath) {
+          window.history.pushState({ mode: nextMode }, '', getHomePathname(window.location.pathname));
+        }
+      }
 
       if (isQuizMode(nextMode)) {
         startQuizRound(
@@ -797,6 +820,34 @@ export default function App() {
       getCameraForSelection,
     ],
   );
+
+  const handleModeChange = useCallback(
+    (nextMode: GameMode) => {
+      applyModeChange(nextMode, true);
+    },
+    [applyModeChange],
+  );
+
+  const applyModeChangeRef = useRef(applyModeChange);
+  applyModeChangeRef.current = applyModeChange;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  // Keep mode in sync when navigating browser Back/Forward across /daily
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      if (isDailyPathname(window.location.pathname)) {
+        applyModeChangeRef.current('daily', false);
+      } else if (modeRef.current === 'daily') {
+        const stateMode = (e.state as { mode?: GameMode } | null)?.mode;
+        const targetMode: GameMode =
+          stateMode && stateMode !== 'daily' ? stateMode : 'learn';
+        applyModeChangeRef.current(targetMode, false);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Handle Region / Custom List selection switch
   const handleSelectionChange = useCallback(

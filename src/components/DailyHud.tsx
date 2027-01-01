@@ -100,8 +100,7 @@ export function DailyHud({
     };
   }, []);
 
-  const activeDateKey = completedRecord?.dateKey ?? dateKey;
-  const dailyShareUrl = buildShareableDailyUrl(activeDateKey);
+  const dailyShareUrl = buildShareableDailyUrl();
 
   const handleCopyLink = () => {
     void copyTextToClipboard(dailyShareUrl).then((ok) => {
@@ -286,8 +285,8 @@ export function DailyHud({
                 flexWrap: 'wrap',
               }}
             >
-              <span>
-                {completedRecord.dateKey} · {formatTime(completedRecord.elapsedSeconds)}
+              <span title="Resets daily at midnight Eastern Time">
+                {completedRecord.dateKey} ET · {formatTime(completedRecord.elapsedSeconds)}
               </span>
               {dailyStreak > 0 && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -430,8 +429,8 @@ export function DailyHud({
       <div className="prompt-stack">
         <div className="prompt-card glass-panel hud-interactive">
           <div className="prompt-meta-row">
-            <span className="prompt-kicker">
-              <CalendarDays size={13} /> Daily · {dateKey}
+            <span className="prompt-kicker" title="Resets daily at midnight Eastern Time">
+              <CalendarDays size={13} /> Daily · {dateKey} ET
               <span className="daily-kind-pill">
                 {currentQuestion.kind === 'pinpoint' && (
                   <>

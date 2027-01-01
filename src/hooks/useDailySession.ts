@@ -6,6 +6,7 @@ import {
   type CountryMeta,
 } from '../data/countries';
 import {
+  dateKeyToEasternNoonMs,
   generateDailyChallenge,
   getDailyStreak,
   getTodayDateKey,
@@ -30,12 +31,6 @@ import { sfx } from '../utils/sound';
 
 export const MAX_DAILY_ATTEMPTS = 1;
 
-function dateKeyToMiddayMs(key: string): number {
-  const [y, m, d] = key.split('-').map(Number);
-  if (!y || !m || !d) return Date.now();
-  return new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
-}
-
 interface UseDailySessionArgs {
   dataset: WorldGeoDataset;
   globeRef: RefObject<GlobeCanvasHandle | null>;
@@ -46,6 +41,7 @@ interface UseDailySessionArgs {
     ms?: number,
   ) => void;
   showCountryFact: (country: CountryMeta) => void;
+  nowMs?: number;
 }
 
 export function useDailySession({
@@ -53,12 +49,13 @@ export function useDailySession({
   globeRef,
   showToast,
   showCountryFact,
+  nowMs,
 }: UseDailySessionArgs) {
   const [dailyStore, setDailyStore] = useState<DailyStore>(() => loadDailyStore());
-  const [sessionDateKey, setSessionDateKey] = useState<string>(() => getTodayDateKey());
+  const [sessionDateKey, setSessionDateKey] = useState<string>(() => getTodayDateKey(nowMs));
   const questions = useMemo(() => generateDailyChallenge(sessionDateKey), [sessionDateKey]);
   const dailyStreak = useMemo(
-    () => getDailyStreak(dailyStore, dateKeyToMiddayMs(sessionDateKey)),
+    () => getDailyStreak(dailyStore, dateKeyToEasternNoonMs(sessionDateKey)),
     [dailyStore, sessionDateKey],
   );
 
@@ -82,8 +79,9 @@ export function useDailySession({
   scoreRef.current = score;
   currentIndexRef.current = currentIndex;
 
+  const todayDateKey = getTodayDateKey(nowMs);
   const completedRecord = dailyStore.completions[sessionDateKey] ?? null;
-  const dailyCompletedToday = Boolean(dailyStore.completions[getTodayDateKey()]);
+  const dailyCompletedToday = Boolean(dailyStore.completions[todayDateKey]);
   const currentQuestion = questions[currentIndex] ?? null;
 
   const clearTimer = useCallback(() => {

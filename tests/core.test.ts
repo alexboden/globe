@@ -403,6 +403,7 @@ test('daily challenge is deterministic per date and builds valid share grid', ()
   const share = buildDailyShareText(rec);
   assert.ok(share.includes('2026-12-29'));
   assert.ok(share.includes('🟩🟨🟧🟥'));
+  assert.ok(share.endsWith('/daily'));
 });
 
 test('preferences sanitization, backup validation, and shareable practice list URL roundtrip', () => {

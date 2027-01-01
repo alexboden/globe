@@ -6,6 +6,7 @@ import {
   type CustomList,
 } from './customLists';
 import {
+  getHomePathname,
   loadDailyStore,
   saveDailyStore,
   type DailyStore,
@@ -230,7 +231,9 @@ export function decodeSharedListParam(param: string): CustomList | null {
 export function buildShareableListUrl(list: CustomList, baseUrl?: string): string {
   const origin =
     baseUrl ??
-    (typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : 'https://globe.app/');
+    (typeof window !== 'undefined'
+      ? `${window.location.origin}${getHomePathname(window.location.pathname)}`
+      : 'https://globe.app/');
   const param = encodeListToShareParam(list);
   const sep = origin.includes('?') ? '&' : '?';
   return `${origin}${sep}list=${param}`;
