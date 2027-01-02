@@ -1,0 +1,16 @@
+{
+  "project-allowlist": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_url_content|browser_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/allowlist.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
