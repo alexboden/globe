@@ -13,6 +13,7 @@ dist-ssr
 .wrangler
 .vitest/
 coverage/
+.screenshots/
 *.local
 *.tsbuildinfo
 

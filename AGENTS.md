@@ -70,33 +70,40 @@ Add or update tests alongside your changes (`src/**/*.test.ts` for node unit tes
 
 ## 4. Capturing & Embedding PR Screenshots
 
-Every PR with visual or interactive changes **must** include screenshots in the PR description. (For strictly non-visual changes such as internal refactors or test-only updates, explicitly write `N/A — non-visual change` in the Screenshots section.)
+Every PR with visual or interactive changes **must** have screenshots attached for review. (For strictly non-visual changes such as internal refactors or test-only updates, explicitly write `N/A — non-visual change` in the Screenshots section.)
 
-### What to Capture
-- **Before & After** comparisons (in a Markdown table) whenever modifying existing UI, layout, or 3D globe visuals.
-- Key states of new features (e.g., default view, active modal/HUD, empty/error states, or updated themes).
-- Both **desktop** (e.g., `1440x900`) and **mobile** (e.g., `390x844`) viewports when changing layout or responsive styling.
+### Automatic PR Screenshots (GitHub Actions — Default)
+Whenever a PR targeting `main` is opened or updated, the **PR Screenshots** workflow (`.github/workflows/pr-screenshots.yml`) automatically:
+1. Builds both the PR branch (**After**) and `main` (**Before**).
+2. Runs `scripts/capture-screenshots.mjs` in headless Chromium with SwiftShader software WebGL across **Desktop (`1440×900`)** and **Mobile (`390×844`)** viewports.
+3. Uploads PNGs to the orphan `pr-assets` branch under `pr-<number>/` (leaving your PR branch clean).
+4. Posts or updates a single sticky comment (`<!-- globe-pr-screenshots -->`) on the PR with side-by-side **Before (`main`) vs After (PR)** tables and any captured console/page errors.
 
-### How to Capture
-1. Start the app from your worktree on a free port:
-   ```bash
-   npm run build && npm run preview -- --port 4174 --strictPort
-   ```
-   *(Or `npm run dev -- --port 5174 --strictPort`.)*
-2. Capture PNG screenshots using a browser automation tool (e.g., the built-in browser tool or Playwright / headless Chromium).
-   - Because this app renders a Three.js WebGL globe, wait until the canvas and external fonts/flags finish rendering before taking the screenshot.
-   - In headless Chromium without hardware GPU acceleration, enable software WebGL (e.g., `--use-gl=angle --use-angle=swiftshader`).
-3. **Inspect every screenshot before uploading** to confirm the globe rendered properly (not blank/black), text isn't clipped, and there are no console errors.
-4. Stop the temporary preview/dev server once screenshots are captured.
+#### Workflow for Agents in Containers Without Chromium
+If your container has no Chromium/Playwright binary installed, do **not** give up on screenshots:
+1. If your PR changes or introduces a specific UI state not already covered by `scripts/screenshots/scenarios.mjs`, add a scenario there so the workflow captures it on both `main` and your PR.
+2. Push your branch and open the PR (mentioning in the Screenshots section that automated Before/After screenshots are posted by the **PR Screenshots** workflow).
+3. Wait for the **PR Screenshots** workflow run to finish (`gh pr checks <number>` / `gh run list --branch <branch> --workflow "PR Screenshots"`).
+4. Optionally download and visually inspect the generated PNGs from `pr-assets` (e.g., via `gh api "repos/alexboden/globe/contents/pr-<number>"` or the workflow artifact) to verify the 3D globe rendered cleanly, text isn't clipped, and there are zero console errors.
+5. You can also trigger screenshots manually for any open PR via **Actions → PR Screenshots → Run workflow** (or `gh workflow run pr-screenshots.yml -f pr_number=<number>`).
 
-### How to Host Screenshots for GitHub PRs
-- **Never** reference local filesystem paths in PR descriptions (GitHub cannot render them).
-- **Never** commit temporary PR screenshots to your feature branch (keep the PR diff and `main` history clean).
-- Upload screenshots to the dedicated orphan branch `pr-assets` and embed them using GitHub blob raw URLs:
+### Local Capture (When Chromium Is Available)
+If running locally on a machine with Chromium installed:
 
 ```bash
-# Upload a screenshot to the orphan pr-assets branch via the GitHub Contents API
-# (does not touch your feature branch):
+npx playwright install chromium   # one-time browser install
+npm run build
+npm run screenshots               # writes PNGs + manifest.json to .screenshots/ (gitignored)
+# Filter to specific scenarios:
+npm run screenshots -- --scenarios learn-hub,daily-challenge
+```
+
+### Hosting Rules
+- **Never** reference local filesystem paths in PR descriptions (GitHub cannot render them).
+- **Never** commit temporary PR screenshots to your feature branch (keep the PR diff and `main` history clean).
+- For any manual screenshot uploads, upload to the orphan `pr-assets` branch via the GitHub Contents API and embed using a commit-pinned or branch GitHub blob raw URL:
+
+```bash
 SLUG="feat-my-change"
 FILE="after-desktop.png"
 
@@ -111,15 +118,11 @@ node --input-type=module -e '
   | gh api -X PUT "repos/alexboden/globe/contents/${SLUG}/${FILE}" --input -
 ```
 
-*(If overwriting an existing file on `pr-assets`, fetch its `sha` via `gh api "repos/alexboden/globe/contents/${SLUG}/${FILE}?ref=pr-assets" --jq .sha` and include `sha` in the JSON payload.)*
-
-Embed uploaded images in the PR description using:
+Embed manually uploaded images with:
 
 ```markdown
 ![After — Desktop](https://github.com/alexboden/globe/blob/pr-assets/feat-my-change/after-desktop.png?raw=true)
 ```
-
-*(If using a browser tool directly on GitHub, you may alternatively upload/paste images through the GitHub PR editor so they are hosted as GitHub user attachments.)*
 
 ---
 

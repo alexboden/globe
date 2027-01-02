@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "test:perf": "node scripts/run-tests.mjs"
+    "test:perf": "node scripts/run-tests.mjs",
+    "screenshots": "node scripts/capture-screenshots.mjs"
   },
   "dependencies": {
     "d3-geo": "^3.1.1",
@@ -35,6 +36,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "@vitest/coverage-v8": "^5.1.2",
     "happy-dom": "^21.0.4",
+    "playwright": "^1.66.1",
     "typescript": "^5.6.3",
     "vite": "^6.4.6",
     "vitest": "^5.1.2"
