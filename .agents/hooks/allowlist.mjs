@@ -315,6 +315,46 @@ export function parseShellCommand(commandLine) {
   return segments;
 }
 
+function hasUnsafeNpmFlags(args) {
+  return args.some(
+    (arg) =>
+      arg === '-g' ||
+      arg === '--global' ||
+      arg === '-C' ||
+      arg === '--prefix' ||
+      arg.startsWith('--prefix=') ||
+      arg === '--userconfig' ||
+      arg.startsWith('--userconfig=') ||
+      arg === '--globalconfig' ||
+      arg.startsWith('--globalconfig=') ||
+      arg === '--registry' ||
+      arg.startsWith('--registry=') ||
+      arg === '--script-shell' ||
+      arg.startsWith('--script-shell=') ||
+      arg === '--shell' ||
+      arg.startsWith('--shell=') ||
+      arg === '--location' ||
+      arg.startsWith('--location='),
+  );
+}
+
+function hasUnsafeViteOrVitestFlags(args) {
+  return args.some(
+    (arg) =>
+      arg === '-c' ||
+      arg === '--config' ||
+      arg.startsWith('--config=') ||
+      arg === '--configLoader' ||
+      arg.startsWith('--configLoader=') ||
+      arg === '--config-loader' ||
+      arg.startsWith('--config-loader=') ||
+      arg === '--globalSetup' ||
+      arg.startsWith('--globalSetup=') ||
+      arg === '--setupFiles' ||
+      arg.startsWith('--setupFiles='),
+  );
+}
+
 function isAllowedNpmSegment(args) {
   if (args.length === 0) return false;
   const sub = args[0];
@@ -324,50 +364,61 @@ function isAllowedNpmSegment(args) {
   }
 
   if (sub === 'test' || sub === 't') {
-    return true;
+    const rest = args.slice(1);
+    const sepIdx = rest.indexOf('--');
+    const npmFlags = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest;
+    return !hasUnsafeNpmFlags(npmFlags) && !hasUnsafeViteOrVitestFlags(rest);
   }
 
   if (sub === 'run' || sub === 'run-script') {
     const script = args[1];
-    return typeof script === 'string' && ALLOWED_NPM_SCRIPTS.has(script);
+    if (typeof script !== 'string' || !ALLOWED_NPM_SCRIPTS.has(script)) {
+      return false;
+    }
+    const rest = args.slice(2);
+    const sepIdx = rest.indexOf('--');
+    const npmFlags = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest;
+    return !hasUnsafeNpmFlags(npmFlags) && !hasUnsafeViteOrVitestFlags(rest);
   }
 
   if (sub === 'ci') {
-    // Reject flags that redirect registry/config or run outside project.
-    return !args.slice(1).some((arg) =>
-      arg === '-g' ||
-      arg === '--global' ||
-      arg.startsWith('--prefix') ||
-      arg.startsWith('--userconfig') ||
-      arg.startsWith('--registry'),
-    );
+    const rest = args.slice(1);
+    // Reject flags that redirect registry/config/shell or positional arguments.
+    return !hasUnsafeNpmFlags(rest) && rest.every((arg) => arg.startsWith('-'));
   }
 
   if (sub === 'install' || sub === 'i') {
-    return !args.slice(1).some((arg) =>
-      arg === '-g' ||
-      arg === '--global' ||
-      arg.startsWith('--prefix') ||
-      arg.startsWith('--userconfig') ||
-      arg.startsWith('--registry'),
-    );
+    const rest = args.slice(1);
+    // Only allow lockfile/project installs (no arbitrary package specifiers, tarballs, or file: paths).
+    return !hasUnsafeNpmFlags(rest) && rest.every((arg) => arg.startsWith('-'));
   }
 
   return false;
 }
 
-function isAllowedLocalBin(cmd) {
-  return (
-    cmd === 'tsc' ||
+function getLocalBinTool(cmd) {
+  if (cmd === 'tsc' || cmd === './node_modules/.bin/tsc' || cmd === 'node_modules/.bin/tsc') {
+    return 'tsc';
+  }
+  if (
     cmd === 'vitest' ||
-    cmd === 'vite' ||
-    cmd === './node_modules/.bin/tsc' ||
-    cmd === 'node_modules/.bin/tsc' ||
     cmd === './node_modules/.bin/vitest' ||
-    cmd === 'node_modules/.bin/vitest' ||
-    cmd === './node_modules/.bin/vite' ||
-    cmd === 'node_modules/.bin/vite'
-  );
+    cmd === 'node_modules/.bin/vitest'
+  ) {
+    return 'vitest';
+  }
+  if (cmd === 'vite' || cmd === './node_modules/.bin/vite' || cmd === 'node_modules/.bin/vite') {
+    return 'vite';
+  }
+  return null;
+}
+
+function isAllowedToolInvocation(tool, args) {
+  if (tool === 'tsc') return true;
+  if (tool === 'vite' || tool === 'vitest') {
+    return !hasUnsafeViteOrVitestFlags(args);
+  }
+  return false;
 }
 
 function isAllowedNpxSegment(args) {
@@ -376,7 +427,10 @@ function isAllowedNpxSegment(args) {
     idx += 1;
   }
   const tool = args[idx];
-  return tool === 'tsc' || tool === 'vitest' || tool === 'vite';
+  if (tool !== 'tsc' && tool !== 'vitest' && tool !== 'vite') {
+    return false;
+  }
+  return isAllowedToolInvocation(tool, args.slice(idx + 1));
 }
 
 function isAllowedNodeSegment(args) {
@@ -410,15 +464,20 @@ function isAllowedGitSegment(args) {
   const rest = args.slice(idx + 1);
 
   if (GIT_READONLY_SUBCOMMANDS.has(sub)) {
-    // Disallow subcommand flags that execute arbitrary external commands or write files.
+    // Disallow subcommand flags that execute arbitrary external commands, write files,
+    // or read arbitrary files outside the repository (--no-index).
     if (
-      rest.some((arg) =>
-        arg.startsWith('--ext-diff') ||
-        arg.startsWith('--textconv') ||
-        arg.startsWith('--exec=') ||
-        arg === '--exec' ||
-        arg === '--output' ||
-        arg.startsWith('--output='),
+      rest.some(
+        (arg) =>
+          arg === '--no-index' ||
+          arg.startsWith('--ext-diff') ||
+          arg.startsWith('--textconv') ||
+          arg.startsWith('--exec=') ||
+          arg === '--exec' ||
+          arg === '--output' ||
+          arg.startsWith('--output=') ||
+          arg === '--open-files-in-pager' ||
+          arg.startsWith('--open-files-in-pager='),
       )
     ) {
       return false;
@@ -672,21 +731,33 @@ function isAllowedPipeFilterSegment(cmd, args) {
   }
 
   if (cmd === 'grep' || cmd === 'rg') {
-    // Require stdin filtering only: no file path arguments, no -f/--file, no --files/--pre.
+    // Require stdin filtering only with an explicit allowlist of safe flags (no file paths or file-reading flags).
     let positionalCount = 0;
     let hasExplicitPattern = false;
-    const valueFlags = new Set(['-e', '--regexp', '-A', '-B', '-C', '-m', '--max-count']);
+    const safeBoolFlags = new Set([
+      '--ignore-case',
+      '--invert-match',
+      '--line-number',
+      '--no-line-number',
+      '--count',
+      '--only-matching',
+      '--word-regexp',
+      '--line-regexp',
+      '--fixed-strings',
+      '--extended-regexp',
+      '--quiet',
+      '--silent',
+      '--no-messages',
+      '--no-filename',
+      '--smart-case',
+      '--color=never',
+      '--color=always',
+      '--color=auto',
+    ]);
+    const numericValueFlags = new Set(['-A', '-B', '-C', '-m', '--max-count']);
+
     for (let i = 0; i < args.length; i += 1) {
       const arg = args[i];
-      if (
-        arg === '-f' ||
-        arg === '--file' ||
-        arg.startsWith('--file=') ||
-        arg === '--files' ||
-        arg.startsWith('--pre')
-      ) {
-        return false;
-      }
       if (arg === '-e' || arg === '--regexp') {
         if (i + 1 >= args.length) return false;
         hasExplicitPattern = true;
@@ -697,12 +768,20 @@ function isAllowedPipeFilterSegment(cmd, args) {
         hasExplicitPattern = true;
         continue;
       }
-      if (valueFlags.has(arg)) {
-        if (i + 1 >= args.length) return false;
+      if (numericValueFlags.has(arg)) {
+        if (i + 1 >= args.length || !/^\d+$/.test(args[i + 1])) return false;
         i += 1;
         continue;
       }
-      if (arg.startsWith('-')) continue;
+      if (/^--(max-count|after-context|before-context|context)=\d+$/.test(arg)) {
+        continue;
+      }
+      if (safeBoolFlags.has(arg) || /^-[ivncowxFEqsHhSN]+$/.test(arg)) {
+        continue;
+      }
+      if (arg.startsWith('-')) {
+        return false;
+      }
       positionalCount += 1;
     }
     return hasExplicitPattern ? positionalCount === 0 : positionalCount <= 1;
@@ -736,7 +815,8 @@ function isAllowedSegment(segment) {
 
   if (cmd === 'npm') return isAllowedNpmSegment(args);
   if (cmd === 'npx') return isAllowedNpxSegment(args);
-  if (isAllowedLocalBin(cmd)) return true;
+  const localTool = getLocalBinTool(cmd);
+  if (localTool) return isAllowedToolInvocation(localTool, args);
   if (cmd === 'node') return isAllowedNodeSegment(args);
   if (cmd === 'git') return isAllowedGitSegment(args);
   if (cmd === 'gh') return isAllowedGhSegment(args);

